@@ -16,7 +16,7 @@ The gate's settings live in `.github/review-gate.yml` (models, runner, the proje
 - 🟢 LGTM only when the review is fully clean: no caveats, no nits, no "non-blocking" findings.
 - 🔴 Blocking when any real finding exists, however it is framed. "LGTM with caveats" is 🔴.
 - Style preferences and speculative future-proofing are dropped, not listed as minor.
-- Findings in Bindwright's own template text, listed under "Upstream: Bindwright template text" as `.github/review-guide.md` says, are not this PR's: they go upstream and leave the verdict as it is. Only the files the pre-screen report itself lists count; a review without that report treats none as listed.
+- Findings in Bindwright's own template text, listed under "Upstream: Bindwright template text" as `.github/review-guide.md` says, are not this PR's: they go upstream and leave the verdict as it is. Only the files the workflow's own template check lists count: the first section of the routine review's pre-screen report, and the block above the request in the deep review's brief; a review without that list treats none as listed.
 
 A 🟢 that carries findings lets them merge and come back later as the same review.
 
@@ -59,4 +59,4 @@ Without the bar, each fix adds surface for the next round to find, and the round
 
 ## Local session's job
 
-Push, open the PR, watch the checks (see `token-efficiency.md`), and merge once every check has settled, the `Review gate` is 🟢 and every other required check passes. A PR whose base branch was changed, such as a stacked PR retargeted after its parent merged, starts no checks: push a commit, an empty one if nothing else changed. Push one the same way to run the review again after a fix that touches only the PR body. If `needs-deep-review` appears but no deep review starts within a few minutes, report it instead of starting one yourself.
+Push, open the PR, watch the checks (see `token-efficiency.md`), and merge once every check has settled, the `Review gate` is 🟢 and every other required check passes. A PR whose base branch was changed, such as a stacked PR retargeted after its parent merged, starts no checks: push a commit, an empty one if nothing else changed. Push one the same way to run the review again after a fix that touches only the PR body. Never close and reopen a PR to run its review again: a second run on the same head commit can write its result into the first run's gate check, and the merge then reports `Review gate` as expected. If `needs-deep-review` appears but no deep review starts within a few minutes, report it instead of starting one yourself.

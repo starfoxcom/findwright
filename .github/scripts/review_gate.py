@@ -37,8 +37,10 @@ that harmless:
     RUN.ATTEMPT.STEP (routine_by for triage and routine, deep_by for deep),
     compared as numbers, field by field. RUN is whatever makes the run that
     counts the newest within its tier: the routine workflow uses its run id,
-    and the deep workflow uses the moment its review job started, in
-    nanoseconds, since its newest run cancels the one in flight. The two tiers'
+    and the deep workflow uses moments in nanoseconds: its hold, the moment the
+    hold job read the PR's head, and its verdict, the moment its review job
+    joined the review group, since the run that joined last cancels the one in
+    flight. The two tiers'
     stamps are never compared with each other. A write from an older run never
     replaces a newer run's facts, so a cancelled deep run cannot undo the run
     that replaced it.
@@ -53,9 +55,10 @@ is set again from the check it read. A
 second run on one head commit (a reopened PR) can leave the check in a check
 suite the merge no longer counts, while the newest status for a name always
 counts; a failing check of that name still blocks beside a passing status.
-The status is written only once both review workflows on the default branch
-grant statuses: write: a job without it cannot replace a status another job
-set, so until then the check alone carries the result.
+The status is written only once both review workflows grant statuses: write
+on the default branch and on the base of each open pull request whose head is
+the commit: a job without it cannot replace a status another job set, so
+until then the check alone carries the result.
 
 Every command prints one line; a bad argument prints {"error": ...} and exits 1.
 """
@@ -67,6 +70,7 @@ import re
 import subprocess
 import sys
 import time
+from urllib.parse import quote
 
 # Never reviewed: the review app refuses its token to a run whose copy of the
 # review workflow differs from the default branch's, so a workflow-only PR has
@@ -447,20 +451,58 @@ STATUS_STATE = {"success": "success", "failure": "failure", None: "pending"}
 
 WORKFLOWS = (".github/workflows/claude-code-review.yml", ".github/workflows/claude.yml")
 _READY = {}
+_HAS_STATUS = {}
+# Seconds before each retry of a workflows read that failed for a reason other than a missing file.
+LOOKUP_RETRY_SECONDS = (2, 5)
 
 
-def _statuses_ready(repo):
-    """Whether both review workflows on the default branch grant statuses: write.
-    A failed lookup counts as not, which leaves the check alone, as before."""
-    if repo not in _READY:
+def _open_pulls(repo):
+    """Every open pull request, a page of 100 at a time. The list of a commit's pull
+    requests leaves out open ones once the commit is on the default branch."""
+    pulls, page = [], 1
+    while True:
+        batch = _gh("repos/%s/pulls?state=open&per_page=100&page=%d" % (repo, page))
+        pulls += batch
+        if len(batch) < 100:
+            return pulls
+        page += 1
+
+
+def _branches(repo, sha):
+    """The default branch, whose copy runs the deep review, and the base of each open pull
+    request whose head is `sha`, whose copy runs the routine review."""
+    return {_gh("repos/%s" % repo)["default_branch"]} | {
+        pull["base"]["ref"] for pull in _open_pulls(repo) if pull["head"]["sha"] == sha}
+
+
+def _workflow(repo, path, branch):
+    found = _gh("repos/%s/contents/%s?ref=%s" % (repo, path, quote(branch, safe="")))
+    return base64.b64decode(found["content"]).decode("utf-8")
+
+
+def _statuses_ready(repo, sha):
+    """Whether both review workflows grant statuses: write on every branch whose copy
+    runs for `sha`. A workflow missing on a branch counts as not. A lookup that still
+    fails after its retries raises, so the gate fails instead of leaving an older status."""
+    if (repo, sha) not in _READY:
+        _READY[repo, sha] = _read_ready(repo, sha)
+    return _READY[repo, sha]
+
+
+def _read_ready(repo, sha):
+    failure = None
+    for delay in (0,) + LOOKUP_RETRY_SECONDS:
+        time.sleep(delay)
         try:
-            branch = _gh("repos/%s" % repo)["default_branch"]
-            texts = [base64.b64decode(_gh("repos/%s/contents/%s?ref=%s" % (repo, path, branch))["content"])
-                     .decode("utf-8") for path in WORKFLOWS]
-            _READY[repo] = all(re.search(r"^\s*statuses:\s*write\s*$", text, re.M) for text in texts)
-        except (GateError, KeyError, TypeError, ValueError):
-            _READY[repo] = False
-    return _READY[repo]
+            texts = [_workflow(repo, path, branch) for branch in _branches(repo, sha) for path in WORKFLOWS]
+            return all(re.search(r"^\s*statuses:\s*write\s*$", text, re.M) for text in texts)
+        except GateError as error:
+            if "(HTTP 404)" in str(error):
+                return False
+            failure = error
+        except (KeyError, TypeError, ValueError) as error:
+            failure = error
+    raise GateError("could not read whether the review workflows may set the commit status: %s" % failure)
 
 
 def _status_description(title):
@@ -469,11 +511,41 @@ def _status_description(title):
     return " ".join("".join(c for c in title if ord(c) <= 0xFFFF).split())[:140]
 
 
+def _has_gate_status(repo, sha):
+    """Whether the commit already carries a status of the gate's name, on any page,
+    read once per commit. A lookup this job may not make counts as none without a
+    word, since a job without the statuses permission never wrote one; any other
+    failed lookup also counts as none, with a warning. Either way the status is left
+    as it is, and the check still carries the verdict."""
+    if (repo, sha) not in _HAS_STATUS:
+        _HAS_STATUS[repo, sha] = _read_has_gate_status(repo, sha)
+    return _HAS_STATUS[repo, sha]
+
+
+def _read_has_gate_status(repo, sha):
+    page = 1
+    try:
+        while True:
+            batch = _gh("repos/%s/commits/%s/statuses?per_page=100&page=%d" % (repo, sha, page))
+            if any(status.get("context") == GATE for status in batch):
+                return True
+            if len(batch) < 100:
+                return False
+            page += 1
+    except (GateError, AttributeError, TypeError) as error:
+        if "Resource not accessible by integration" in str(error):
+            return False
+        print("::warning::Could not read the commit's statuses, so the Review gate status is left as it is: %s"
+              % error, file=sys.stderr)
+        return False
+
+
 def _set_status(repo, sha, check):
     """Sets the commit status of the gate's name to the check's result, once
-    both review workflows may. A job without statuses: write all the same gets a
-    warning instead of a failed gate."""
-    if not _statuses_ready(repo):
+    both review workflows may, or whenever one is already there, so a status an
+    earlier run wrote never keeps a result this run did not reach. A job without
+    statuses: write all the same gets a warning instead of a failed gate."""
+    if not _statuses_ready(repo, sha) and not _has_gate_status(repo, sha):
         return
     body = {"state": STATUS_STATE[check["conclusion"]], "context": GATE,
             "description": _status_description(check["title"])}
