@@ -24,6 +24,7 @@ One logical change per commit. Never mix a feature with a refactor, or a fix wit
 | `feature/<name>` | `develop` | `develop` |
 | `release/<version>` | `develop` | `main`, then cascade to `develop` |
 | `hotfix/<name>` | `main` | `main`, then cascade to `develop` |
+| `chore/cascade-<name>` | `develop`, with `main` merged in | `develop`: the cascade after a release or hotfix (`releases.md`) |
 
 - Kebab-case names: `feature/user-auth-flow`.
 - Never push directly to `main` or `develop`.

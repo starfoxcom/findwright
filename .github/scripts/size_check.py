@@ -198,17 +198,38 @@ REGEX_AFTER_WORD = re.compile(r"(?:^|[^\w$.#])(?:return|typeof|instanceof|in|new
 LINE_MODES = ("'", '"', "/", "/[")
 
 
-def _scan_code(line, at):
+def _scan_code(line, at, closed_only):
     """One step through code from index `at`: (next index, the mode that
-    starts there: "block", a quote, "/" for a regex literal, or None)."""
+    starts there: "block", a quote, "/" for a regex literal, or None). With
+    `closed_only`, a string or regex literal is passed over whole, and only
+    when it closes on its line; one that does not close, as a slash or an
+    apostrophe in JSX text does, is a plain character."""
     pair = line[at:at + 2]
     if pair == "//":
         return len(line), None
     if pair == "/*":
         return at + 2, "block"
-    if line[at] in "'\"`":
-        return at + 1, line[at]
-    return at + 1, "/" if line[at] == "/" and _opens_regex(line, at) else None
+    opens = line[at] in "'\"`" or line[at] == "/" and _opens_regex(line, at)
+    if not opens:
+        return at + 1, None
+    if closed_only and line[at] != "`":
+        return _literal_end(line, at), None
+    return at + 1, line[at]
+
+
+def _literal_end(line, at):
+    """The index after the string or regex literal that opens at `at`, or
+    `at + 1` when it does not close on this line. A backslash right before the
+    line break carries a string on to the next line, so it runs to the line's end."""
+    end = len(line.rstrip("\r\n"))
+    i, mode = at + 1, line[at]
+    while i < end:
+        if mode in ("'", '"') and line[i] == "\\" and i + 1 == end:
+            return len(line)
+        i, mode = _scan_literal(line, i, mode)
+        if mode == "code":
+            return i
+    return at + 1
 
 
 def _opens_regex(line, at):
@@ -237,7 +258,7 @@ def _scan_literal(line, at, mode):
     return at + 1, "code" if c == mode else mode
 
 
-def _scan_line(line, state):
+def _scan_line(line, state, closed_only):
     """Carries the scan through one line. `state` is [depth, mode, templates]:
     bracket depth in code, the mode the line ends in ("code", "block" or "`")
     and the depths where each open template's `${` returns."""
@@ -254,7 +275,7 @@ def _scan_line(line, state):
             depth, mode, i = templates.pop(), "`", i + 1
         else:
             depth += (c in OPENERS) - (c in CLOSERS)
-            i, opened = _scan_code(line, i)
+            i, opened = _scan_code(line, i, closed_only)
             mode = opened or mode
     state[:] = [depth, "code" if mode in LINE_MODES else mode, templates]
 
@@ -272,13 +293,21 @@ def top_level_starts(text):
     at bracket depth 0 and outside strings, templates and comments. A "{" there
     opens the body of the line before it, as in a brace-on-its-own-line style,
     and a comment belongs to the code around it, so neither starts a statement.
-    None when the brackets do not add up, so the file is read whole."""
+    A quote or a slash that opens a literal running to the end of its line, as
+    one in JSX text can, may hide brackets that close later: when the brackets
+    do not add up, the file is read again with only literals that close on
+    their line. None when neither reading adds up, so the file is read whole."""
+    starts = _starts(text, closed_only=False)
+    return _starts(text, closed_only=True) if starts is None else starts
+
+
+def _starts(text, closed_only):
     state, starts = [0, "code", []], []
     for i, line in enumerate(text.splitlines(keepends=True)):
         at_top = state[:2] == [0, "code"] and line[:1] not in ("", " ", "\t", "\r", "\n", "{", *CLOSERS)
         if at_top and not _is_comment(line):
             starts.append(i)
-        _scan_line(line, state)
+        _scan_line(line, state, closed_only)
         if state[0] < 0:
             return None
     return starts

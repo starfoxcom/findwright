@@ -5,15 +5,15 @@ lists each changed file whose text equals that render, so the review can send
 a finding in such a file upstream instead of blocking this repo on text it does
 not own. The render uses:
 
-- the Bindwright release the head's `.bindwright/pristine.json` records, which
-  every setup and update writes, downloaded only from starfoxcom/bindwright's
-  release page, so the record can name a published release and nothing else,
-  and never one older than the base's record;
-- the wheel's SHA-256 from the base's `.bindwright/helper.json`, the pin the
-  review jobs install the helper from, so a PR cannot pick the hash. A wheel
-  that does not match is never opened, so a swapped release file cannot run
-  here. A PR that moves the release (an update) lists nothing, since the base
-  pins no hash for it yet; the PRs after it merges list as usual;
+- the Bindwright release and wheel SHA-256 the base's `.bindwright/helper.json`
+  pins, the pin the review jobs install the helper from, downloaded only from
+  starfoxcom/bindwright's release page and never older than the base's
+  `.bindwright/pristine.json` record, so a PR picks neither the release nor
+  the hash. A wheel that does not match is never opened, so a swapped release
+  file cannot run here. A PR that moves the release (an update) lists only
+  files equal to the pinned release's text; the PRs after it merges list as
+  usual. A PR into a branch whose pin moved ahead of its record, as a split
+  update leaves the default branch, lists against the pin;
 - the base's `.bindwright/project.json` answers and `.bindwright/pristine.json`
   year, so a PR cannot steer what the render fills in.
 
@@ -21,8 +21,8 @@ The base is the first parent of the merge commit the review checks out. The
 check never fails the pre-screen: when anything is missing or refused it says
 why and lists nothing, and every file keeps its normal review.
 
-Run from the gate's commit by the routine review's Template check job and the deep
-review's own step, neither of which runs the PR's code:
+Run from the gate's commit, without the PR's code, when the review workflows run it (the
+routine review's Template check job and the deep review's own step):
     bindwright_templates.py FILES DIFF
 """
 
@@ -42,7 +42,7 @@ PRISTINE = ".bindwright/pristine.json"
 PIN = ".bindwright/helper.json"
 STAGING = ".bindwright/incoming/"
 RELEASES = "https://github.com/starfoxcom/bindwright/releases/download"
-# Together well under the 240 s limit both review tiers run the check with.
+# Together well under the 240 s limit the review workflows run the check with.
 DOWNLOAD_SECONDS = 60
 RENDER_SECONDS = 120
 HEADING = "Bindwright template text, unedited"
@@ -68,38 +68,38 @@ def base_commit():
 
 
 def read_json(rev, path):
-    """The JSON object in `path` at `rev`."""
-    side = "the head" if rev == "HEAD" else "the base"
+    """The JSON object in `path` at the base commit `rev`."""
     data = git_show(rev, path)
     if data is None:
-        raise Skip("%s has no %s" % (side, path))
+        raise Skip("the base has no %s" % path)
     try:
         value = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
-        raise Skip("%s's %s is not valid JSON" % (side, path))
+        raise Skip("the base's %s is not valid JSON" % path)
     if not isinstance(value, dict):
-        raise Skip("%s's %s is not an object" % (side, path))
+        raise Skip("the base's %s is not an object" % path)
     return value
 
 
-def recorded_release(record, side):
-    """The release a pristine record names, as `x.y.z` and as a tuple of numbers."""
+def recorded_release(record, path=PRISTINE):
+    """The release the base's record at `path` names, as `x.y.z` and as a tuple of numbers."""
     text = record.get("version")
     match = re.fullmatch(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)", text) if isinstance(text, str) else None
     if not match:
-        raise Skip("%s's %s records no Bindwright release" % (side, PRISTINE))
+        raise Skip("the base's %s records no Bindwright release" % path)
     return ".".join(match.groups()), tuple(int(part) for part in match.groups())
 
 
-def pinned_hash(base, release):
-    """The wheel's SHA-256 the base's pin records for `release`; a PR cannot change it."""
+def pinned_release(base):
+    """The release the base's pin names, as `x.y.z` and as numbers, and its wheel's SHA-256;
+    a PR cannot change either."""
     pin = read_json(base, PIN)
+    release, version = recorded_release(pin, PIN)
     python = pin.get("python")
     digest = python.get("sha256") if isinstance(python, dict) else None
-    if pin.get("version") != release or not isinstance(digest, str) \
-            or not re.fullmatch(r"[0-9a-f]{64}", digest):
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise Skip("the base's %s records no wheel hash for Bindwright %s" % (PIN, release))
-    return digest
+    return release, version, digest
 
 
 def verified(data, digest):
@@ -216,19 +216,20 @@ def unedited(changed, rendered, base):
 
 
 def changed_files(path):
-    with open(path, encoding="utf-8") as fh:
-        return [line for line in fh.read().splitlines() if line]
+    # One name per "\n", as the workflows write the list: a form feed or a Unicode line break
+    # is part of a name, so neither splitlines() nor newline translation reads it.
+    with open(path, encoding="utf-8", newline="\n") as fh:
+        return [line for line in fh.read().split("\n") if line]
 
 
 def run(files_path):
     base = base_commit()
-    release, version = recorded_release(read_json("HEAD", PRISTINE), "the head")
+    release, version, digest = pinned_release(base)
     record = read_json(base, PRISTINE)
-    floor, floor_version = recorded_release(record, "the base")
+    floor, floor_version = recorded_release(record)
     if version < floor_version:
-        raise Skip("the head records Bindwright %s, older than the base's %s" % (release, floor))
+        raise Skip("the base pins Bindwright %s, older than its record's %s" % (release, floor))
     answers = read_json(base, ANSWERS)
-    digest = pinned_hash(base, release)
     with tempfile.TemporaryDirectory() as folder:
         wheel = verified(fetch(release), digest)
         rendered = render(unpack(wheel, folder), answers, record.get("year"))
