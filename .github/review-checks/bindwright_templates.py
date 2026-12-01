@@ -21,7 +21,8 @@ The base is the first parent of the merge commit the review checks out. The
 check never fails the pre-screen: when anything is missing or refused it says
 why and lists nothing, and every file keeps its normal review.
 
-Run by the gate's Project pre-screen job from the base branch:
+Run from the gate's commit by the routine review's Template check job and the deep
+review's own step, neither of which runs the PR's code:
     bindwright_templates.py FILES DIFF
 """
 
@@ -41,7 +42,7 @@ PRISTINE = ".bindwright/pristine.json"
 PIN = ".bindwright/helper.json"
 STAGING = ".bindwright/incoming/"
 RELEASES = "https://github.com/starfoxcom/bindwright/releases/download"
-# Together well under the pre-screen job's 300 s limit, which would fail the job.
+# Together well under the 240 s limit both review tiers run the check with.
 DOWNLOAD_SECONDS = 60
 RENDER_SECONDS = 120
 HEADING = "Bindwright template text, unedited"
@@ -174,6 +175,14 @@ def render(engine, answers, year):
     return files
 
 
+def is_regular_file(rev, path):
+    """Whether `path` at `rev` is a plain file: `git show` gives a link's target string as its text."""
+    r = subprocess.run(["git", "--literal-pathspecs", "ls-tree", "-z", rev, "--", path], capture_output=True)
+    entry = r.stdout.split(b"\0", 1)[0] if r.returncode == 0 else b""
+    info, _, name = entry.partition(b"\t")
+    return name == path.encode("utf-8") and info.split(b" ", 1)[0] in (b"100644", b"100755")
+
+
 def text_at(rev, path):
     data = git_show(rev, path)
     if data is None:
@@ -198,7 +207,7 @@ def unedited(changed, rendered, base):
     """The changed files whose head text equals the render."""
     found = []
     for path in changed:
-        if path not in rendered:
+        if path not in rendered or not is_regular_file("HEAD", path):
             continue
         text = text_at("HEAD", path)
         if text is not None and matches(text, rendered[path], text_at(base, path)):
