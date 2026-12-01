@@ -37,9 +37,9 @@ GitHub does not copy `main` back into `develop`. After a hotfix or release merge
 ```bash
 git fetch origin
 git checkout -b chore/cascade-<name> origin/develop
-git merge --no-ff origin/main -m "chore: cascade <name> into develop"
+git merge --no-ff origin/main -m "chore(release): cascade <name> into develop"
 git push -u origin chore/cascade-<name>
-gh pr create --base develop --title "chore: cascade <name> into develop" --body-file <file>
+gh pr create --base develop --title "chore(release): cascade <name> into develop" --body-file <file>
 ```
 
 The hotfix or release is done only when the cascade PR is merged and its branch deleted.

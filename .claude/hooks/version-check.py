@@ -124,6 +124,31 @@ def trusted_program(name):
     return found if found and os.path.isabs(found) else None
 
 
+# Path helpers generated from tools/guard_paths.py in Bindwright's repo by
+# tools/sync_guard_paths.py: edit them there, not here.
+
+
+def real_path(path):
+    return os.path.normcase(os.path.realpath(path))
+
+
+def resolved(entry):
+    """`entry` resolved, or None when it cannot be, as Windows reports for a share that refuses the
+    sign-in; such a folder is never searched."""
+    try:
+        return real_path(entry)
+    except OSError:
+        return None
+
+
+def is_within(folder, top):
+    """Whether `folder` is `top` or below it; two paths on different drives never are."""
+    try:
+        return os.path.commonpath([folder, top]) == top
+    except ValueError:
+        return False
+
+
 def repo_folder(start, follow_links=True):
     """The top folder of the outermost repo holding `start`, resolved, where a repo, or the one a
     submodule sits in, could ship its own programs. A repo at the home folder or above it holds
@@ -167,25 +192,7 @@ def trusted_folders(session):
             if real and real not in here and not any(is_within(real, repo) for repo in repos)]
 
 
-def real_path(path):
-    return os.path.normcase(os.path.realpath(path))
-
-
-def resolved(entry):
-    """`entry` resolved, or None when it cannot be, as Windows reports for a share that refuses the
-    sign-in; such a folder is never searched."""
-    try:
-        return real_path(entry)
-    except OSError:
-        return None
-
-
-def is_within(folder, top):
-    """Whether `folder` is `top` or below it; two paths on different drives never are."""
-    try:
-        return os.path.commonpath([folder, top]) == top
-    except ValueError:
-        return False
+# End of the generated path helpers.
 
 
 def shell_commands(command, shell):
