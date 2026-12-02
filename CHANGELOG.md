@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.0] - 2026-12-02
+
+### Added
+- The index leaves out files that the repo's `.gitattributes` marks `linguist-generated`, the mark GitHub uses to collapse machine-written files in diffs, so a large generated copy such as Bindwright's `.bindwright/pristine.json` no longer matches a search ahead of the real file, and `coverage` stops listing it. A file marked `-linguist-generated` stays in, and an `include` glob that names a marked file takes it back in. A repo with no `.gitattributes` file costs nothing extra, and the answer is reused until the file list or a `.gitattributes` file changes ([#148](https://github.com/starfoxcom/findwright/issues/148)).
+
+### Fixed
+- The search hook lets more Bash output filters through without a bypass marker: after a program asked only for `--version` or `--help` (`git --version | grep -i git`), after `git commit` with its usual options, after `claude plugin test`, after a script whose path starts with a double-quoted variable (`python "$H/engine/home.py" list-hooks | grep -i findwright`), and when a double-quoted pattern holds a `$` that starts no expansion (`git branch -a | grep -cE "feature$|main"`). The refusal message now says the bypass marker also works in a Monitor command ([#186](https://github.com/starfoxcom/findwright/issues/186), [#193](https://github.com/starfoxcom/findwright/issues/193), [#199](https://github.com/starfoxcom/findwright/issues/199), [#201](https://github.com/starfoxcom/findwright/issues/201)).
+- The search hook checks the options of `npm test`, `npm ls`, `npm outdated`, `pytest`, `cargo test`, `go test` and `dotnet test` before it treats their output as safe to filter. Before, any option passed, so `npm test --node-options=--require=./a.cjs | grep foo`, which preloads a module that can print a tracked file, counted as an output filter; such a command is a search again ([#160](https://github.com/starfoxcom/findwright/issues/160)).
+- The search hook judges a Bash search by the paths it reads, so a search of files outside the indexed repo passes from inside it, such as `grep '"version"' ~/.bindwright/helper/node_modules/bindwright/package.json`, `cat <that file> | grep version` or `cd "<plugin cache>" && grep -n version plugin.json`. A `cd` counts only for what `&&` joins to it, since one before `;` can fail and leave the search in the repo. A search passes only when the hook can name every place the search reads and none of them overlaps the indexed project, the rule the Grep and Glob tools follow; any other shape keeps the working-folder rule. A search run from outside the repo whose path points into it is now sent to FindWright, as a Grep call with such a path already was ([#145](https://github.com/starfoxcom/findwright/issues/145), [#173](https://github.com/starfoxcom/findwright/issues/173)).
+
 ## [2.4.3] - 2026-11-27
 
 ### Fixed
