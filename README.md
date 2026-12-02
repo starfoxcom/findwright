@@ -61,7 +61,7 @@ A glob starting with `!` leaves out the files it matches, as in ripgrep: `--glob
 `.findwright/config.json` in the project:
 
 - `include`: globs for files git ignores that the work still reads, such as generated typings.
-- `exclude`: globs to leave out.
+- `exclude`: globs to leave out. Files that `.gitattributes` marks `linguist-generated` stay out without one, as machine-written copies; an `include` that names one takes it back in.
 - `rules`: the pattern rules that name the project's symbols, each `{ "globs": [...], "kind": "function", "pattern": "^\s*func\s+(?<name>\w+)" }`; the `name` group is the symbol's name. Optional fields give a symbol its structure (where its block ends, the symbol it sits under, comment lines, regions it skips); the fit skill's [rule fields](plugin/skills/fit/SKILL.md#3-write-rules-for-the-rest) list each one and its limits.
 
 `findwright try <rules.json>` runs draft rules over the repo without writing the config or touching the index, and prints what each kind of symbol finds, with samples, and which matched files still get none. The plugin's `/findwright:fit` skill writes a project's rules this way, starting from the reference rule sets in `plugin/skills/fit/reference/`.
