@@ -25,6 +25,8 @@ const call = (toolName, toolInput, cwd) =>
 const shell = (command, cwd = indexed) => call("Bash", { command }, cwd);
 
 const deepInside = join(indexed, "src", "deep");
+const slashes = (path) => path.replaceAll("\\", "/");
+const outsideFile = slashes(join(plain, "package.json"));
 const ROWS = [
   ["Grep in an indexed folder is blocked", call("Grep", { pattern: "foo" }, indexed), true],
   ["Glob in an indexed folder is blocked", call("Glob", { pattern: "*.mjs" }, indexed), true],
@@ -189,6 +191,18 @@ const ROWS = [
     call("PowerShell", { command: "findstr foo a.txt" }, indexed), true],
   ["ls is allowed", shell("ls"), false],
   ["grep outside an indexed folder is allowed", shell("grep -rn foo .", plain), false],
+  ["grep of a file outside the index is allowed from inside",
+    shell(`grep '"version"' "${outsideFile}"`), false],
+  ["a file outside the index piped to grep is allowed from inside",
+    shell(`cat "${outsideFile}" | grep version`), false],
+  ["grep of a file inside the index beside one outside is blocked",
+    shell(`grep version "${outsideFile}" src/a.mjs`), true],
+  ["a cd to an absolute folder outside the index lets a grep there through",
+    shell(`cd "${slashes(plain)}"; grep -n version package.json`), false],
+  ["a cd to a relative folder, which CDPATH can send elsewhere, is judged by the working folder",
+    shell("cd ../plain; grep -n version package.json"), true],
+  ["a recursive grep of a folder that holds the index is blocked",
+    shell(`grep -rn foo "${slashes(root)}"`), true],
   ["the bypass marker lets grep through",
     shell("grep -rn foo . # FINDWRIGHT_BYPASS: markdown only"), false],
   ["a Read call is never blocked",
@@ -198,6 +212,13 @@ const ROWS = [
   ["empty stdin fails open", "", false],
   ["a non-object payload fails open", "42", false],
 ];
+
+if (process.platform === "win32") {
+  const gitBashPath = slashes(indexed)
+    .replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`);
+  ROWS.push(["a Git Bash drive path into the index is blocked",
+    shell(`grep -rn foo "${gitBashPath}"`, plain), true]);
+}
 
 test("the refusal says the bypass marker works in a Monitor command too", () => {
   assert.match(run(shell("grep -rn foo .")).stderr, /Bash, PowerShell or Monitor command/);
