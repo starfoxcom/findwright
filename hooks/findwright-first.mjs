@@ -613,27 +613,37 @@ function placesRead(commands, index, folder) {
   const options = PLACE_OPTIONS[tool.toLowerCase()];
   const read = options && readSearchOperands(options, args);
   if (!read) return null;
-  const paths = [...read.files, ...(read.givesPattern ? read.operands : read.operands.slice(1))];
+  const paths = read.givesPattern ? read.operands : read.operands.slice(1);
+  const searched = searchedPlaces(commands, index, folder, paths);
+  return searched && [...searched, ...read.files.map((file) => placeOf(folder, file))];
+}
+
+// The places a search walks, apart from its pattern files: its paths, the files piped into it, or
+// the folder. Only a search whose every option keeps it on its input reads the pipe: `-r` walks
+// the folder.
+function searchedPlaces(commands, index, folder, paths) {
   if (paths.length) return paths.map((path) => placeOf(folder, path));
   if (!PIPES.includes(commands[index].operator)) return [folder];
-  // Only a search whose every option keeps it on its input reads the pipe: `-r` walks the folder.
   return isInputSearch(commands[index].words) ? pipedFiles(commands, index, folder) : [folder];
 }
 
-// The working folder after a command. A `cd` to an absolute path moves it for what follows `&&`,
-// `;` or a line break; one in a pipe or behind `&` runs in a subshell and moves nothing. A
-// relative target can resolve through CDPATH, so it, `cd -`, `pushd`, `popd`, a `cd` before `||`
-// and one after `&&` or `||`, which may be skipped, leave the folder unknown (null).
+// The working folder after a command. A `cd` to an absolute path moves it only for the commands
+// `&&` joins to it, which run only when it worked; one in a pipe or behind `&` runs in a subshell
+// and moves nothing. A `cd` that can fail before `;` or a line break, a relative target, which
+// can resolve through CDPATH, `cd -`, `pushd`, `popd`, and a `cd` after `&&` or `||`, which may
+// be skipped, leave the folder unknown (null).
 function nextFolder(commands, index, folder) {
   const { words, operator } = commands[index];
   if (!["cd", "pushd", "popd"].includes(words[0])) return folder;
   const after = commands[index + 1]?.operator;
   if (PIPES.includes(operator) || PIPES.includes(after) || after === "&") return folder;
-  if (operator === "&&" || operator === "||") return null;
+  if (operator === "&&" || operator === "||" || after !== "&&") return null;
   const target = words[0] === "cd" && words.length === 2 ? placeOf(folder ?? "/", words[1]) : null;
-  const isAbsoluteTarget = target !== null && isAbsolute(words[1].replace(MSYS_DRIVE, "$1:/"));
-  return isAbsoluteTarget && after !== "||" ? target : null;
+  return target !== null && isAbsolute(words[1].replace(MSYS_DRIVE, "$1:/")) ? target : null;
 }
+
+// A `;`, `&`, `||` or line break ends the `&&` chain a `cd` moved the folder for.
+const ENDS_CHAIN = [";", "\n", "&", "||"];
 
 // The places a Bash search reads, as absolute paths; null when the reading cannot name every one,
 // and the search is then judged by the working folder.
@@ -645,7 +655,8 @@ function searchPlaces(command, cwd) {
   const places = [];
   let folder = cwd;
   for (let index = 0; index < commands.length; index++) {
-    const { words } = commands[index];
+    const { words, operator } = commands[index];
+    if (folder !== cwd && ENDS_CHAIN.includes(operator)) folder = null;
     if ((runsSearch(words) || runsWrappedSearch(words)) && !isOutputFilter(commands, index)) {
       const read = folder && placesRead(commands, index, folder);
       if (!read) return null;
