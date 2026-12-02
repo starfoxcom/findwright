@@ -107,6 +107,18 @@ test("an include that names one file, or uses only ?, takes that file in", () =>
   rmSync(root, { recursive: true, force: true });
 });
 
+test("files .gitattributes marks generated stay out unless an include names them", () => {
+  const root = repo();
+  writeFileSync(join(root, ".gitattributes"),
+    "record.json linguist-generated\nlock.json linguist-generated=true\nkept.json -linguist-generated\n");
+  for (const name of ["record.json", "lock.json", "kept.json", "app.js"]) writeFileSync(join(root, name), "x");
+  assert.deepEqual(listFiles(root, normalConfig({})), [".gitattributes", "app.js", "kept.json"]);
+  assert.ok(listFiles(root, normalConfig({ include: ["record.json"] })).includes("record.json"));
+  writeFileSync(join(root, ".gitattributes"), "lock.json linguist-generated\n");
+  assert.ok(listFiles(root, normalConfig({})).includes("record.json"), "an edited mark is read again");
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("a new rule in the config re-reads files that did not change", () => {
   const root = repo();
   writeFileSync(join(root, "schema.sql"), "CREATE TABLE projects (id TEXT);\n");

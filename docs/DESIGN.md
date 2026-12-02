@@ -12,7 +12,7 @@ The code-research tool Bindwright installed before FindWright parses a fixed lis
   - `files`: path, size, modified time, kind, symbol count.
   - `body`: an FTS5 table with the trigram tokenizer holding each file's text. It shortlists the files a regex can match: the longest literal of each top-level branch, skipping lookarounds, optional groups and groups with several branches. The regex then runs only on the shortlist.
   - `symbols`: name, kind, path, first and last line.
-- **Fresh on every call.** Each call stats the file list (`git ls-files -co --exclude-standard` plus the config's `include`) and re-reads files whose size or modified time changed. A full build of this repo takes about 1.3 s; a call with nothing changed takes about 40 ms.
+- **Fresh on every call.** Each call stats the file list (`git ls-files -co --exclude-standard`, less the files `.gitattributes` marks `linguist-generated`, plus the config's `include`) and re-reads files whose size or modified time changed. A full build of this repo takes about 1.3 s; a call with nothing changed takes about 40 ms.
 - **No built-in languages.** Every symbol comes from the project's rules. The plugin's fit skill writes them: it reads what the repo holds, starts from reference rule sets (Markdown, YAML, JSON, JavaScript and TypeScript, Python, CSS, HTML, shell, C and C++, HLSL, Dart, GDScript) and writes rules for the rest, so a new language needs no FindWright release.
 - **The per-project part: `.findwright/config.json`**, committed, written by the session after it scans the repo:
   - `include`: git-ignored files the work reads (generated typings).
