@@ -26,6 +26,9 @@ const SEARCH_PHRASES = ["git grep"];
 // The unquoted characters the Bash reading accounts for. Any other one (`<`, `#`, `$`, `!`, a glob
 // or a bracket) can redirect input, end the command early or expand to file names.
 const PLAIN = /^[\w\-./=:,+@%]/;
+// Stands in for a `$NAME` or `${NAME}` inside double quotes, whose value the hook cannot see.
+// The reading refuses control characters, so a command cannot spell it itself.
+const EXPANSION = "\0";
 // Only Bash commands are read word by word. How PowerShell passes words to a program depends on
 // its version and its argument-passing mode, which the command text does not show, so every
 // PowerShell command that names a search stays a search.
@@ -51,16 +54,24 @@ const optionsMatch = (pattern) => (rest) => {
 };
 // A program file run as the first word after an interpreter's name, with nothing before it, so no
 // inline code, no preloaded module and no program read from the pipe. What the program prints is
-// its own output.
-const runsFile = (extension) => ([script = ""]) => extension.test(script) && /^[\w./\\]/.test(script);
+// its own output. A path that starts with a quoted variable and a slash (`"$HOME/x.py"`) still
+// names one file, since quoting keeps the value one word; the hook guards habits, not intent, so
+// it does not weigh a variable set on purpose to an option.
+const SCRIPT_START = new RegExp(`^([\\w./\\\\]|${EXPANSION}[/\\\\])`);
+const runsFile = (extension) => ([script = ""]) => extension.test(script) && SCRIPT_START.test(script);
 const PYTHON_FILE = runsFile(/\.py$/i);
 // A package script named plainly after `run`, with no option word before a `--`: npm reads such
 // words as its own settings (`--node-options` preloads a module), and only what follows `--`
 // reaches the script.
-const runsPackageScript = ([name = "", ...rest]) => /^\w[\w:.-]*$/.test(name)
-  && optionsMatch(/(?!)/)(rest);
+const NO_OPTIONS = optionsMatch(/(?!)/);
+const runsPackageScript = ([name = "", ...rest]) => /^\w[\w:.-]*$/.test(name) && NO_OPTIONS(rest);
+// The options git commit may take and still print only its summary and its hooks' output, never
+// a diff (`-v`, `--dry-run`, `-p`) or a message read from a file (`-F`).
+const COMMIT_OPTIONS = new RegExp("^(-(?=.)[aqsnS]*m?|--(all|quiet|signoff|amend|no-edit|no-verify"
+  + "|allow-empty|allow-empty-message|no-gpg-sign|gpg-sign|(message|author|date|gpg-sign)=.*))$");
 const GIT_SUBCOMMANDS = subcommands({
   status: optionsMatch(STATUS_OPTIONS), log: optionsMatch(LOG_OPTIONS),
+  commit: optionsMatch(COMMIT_OPTIONS),
   ...Object.fromEntries("ls-files branch remote tag worktree push fetch pull".split(" ")
     .map((name) => [name, always])),
 });
@@ -77,7 +88,23 @@ function gitUse(rest) {
   return GIT_SUBCOMMANDS(rest.slice(at));
 }
 const NODE_FILE = runsFile(/\.[cm]?js$/i);
+const INTERPRETED_FILES = {
+  node: NODE_FILE, python: PYTHON_FILE, python3: PYTHON_FILE, py: PYTHON_FILE,
+};
 const NODE_TEST_RUN = subcommands({ "--test": optionsMatch(/^--test(-[a-z-]+)?(=.*)?$/) });
+// The options each test runner and package listing may take and still only run the tests or list
+// packages. Any other one may preload code (npm `--node-options`, pytest `-p`), read a config
+// that does (cargo `--config`), or run another program (go test `-exec`).
+const NPM_LIST_OPTIONS = /^(-[aglp]|--(all|global|long|parseable|json|depth=\d+|omit=[\w-]+))$/;
+const PYTEST_OPTIONS = new RegExp("^(-[qvxsn]+|-r\\w*|-[km]|--(quiet|verbose|exitfirst|lf|last-failed"
+  + "|ff|failed-first|co|collect-only|no-header|tb=\\w+|maxfail=\\d+|durations=\\d+))$");
+const CARGO_TEST_OPTIONS = new RegExp("^(-[qvpF]|--(release|lib|bins|tests|doc|workspace|all-features"
+  + "|no-default-features|quiet|verbose|no-fail-fast|offline|locked|frozen|package|test|features)"
+  + "(=[\\w,:.-]+)?)$");
+const GO_TEST_OPTIONS = new RegExp("^--?(v|race|short|cover|failfast|json|benchmem|count|run|skip"
+  + "|timeout|bench|parallel|p|cpu|tags)(=.*)?$");
+const DOTNET_TEST_OPTIONS = new RegExp("^(-[cfvl]|--(no-build|no-restore|nologo|blame|filter"
+  + "|configuration|framework|verbosity|logger)(=.*)?)$");
 // Commands whose output is never a file's text, so a search piped after them filters that output:
 // listings, test runs, a program file run by its interpreter, a package script, and the git, gh
 // and claude uses that print no file's text. A test run or a script can print lines of code in
@@ -85,20 +112,27 @@ const NODE_TEST_RUN = subcommands({ "--test": optionsMatch(/^--test(-[a-z-]+)?(=
 // other command, use or option may print a file (cat, sed, find -exec, node -e, git show,
 // git log -p, gh pr diff), so a search after it stays a search.
 const OUTPUT_SOURCES = {
-  ls: always, dir: always, echo: always, ps: always, pytest: always,
-  node: (rest) => NODE_FILE(rest) || NODE_TEST_RUN(rest),
-  python: PYTHON_FILE, python3: PYTHON_FILE, py: PYTHON_FILE,
-  npm: subcommands({ run: runsPackageScript, test: always, ls: always, outdated: always }),
+  ls: always, dir: always, echo: always, ps: always, pytest: optionsMatch(PYTEST_OPTIONS),
+  ...INTERPRETED_FILES, node: (rest) => NODE_FILE(rest) || NODE_TEST_RUN(rest),
+  npm: subcommands({
+    run: runsPackageScript, test: NO_OPTIONS, ls: optionsMatch(NPM_LIST_OPTIONS),
+    outdated: optionsMatch(NPM_LIST_OPTIONS),
+  }),
   pnpm: subcommands({ run: runsPackageScript }),
-  cargo: subcommands({ test: always }), go: subcommands({ test: always }),
-  dotnet: subcommands({ test: always }),
+  cargo: subcommands({ test: optionsMatch(CARGO_TEST_OPTIONS) }),
+  go: subcommands({ test: optionsMatch(GO_TEST_OPTIONS) }),
+  dotnet: subcommands({ test: optionsMatch(DOTNET_TEST_OPTIONS) }),
   git: gitUse,
   gh: subcommands({
     run: actions(["list", "view"]), pr: actions(["list", "view", "checks", "status"]),
     issue: actions(["list", "view", "status"]), release: actions(["list", "view"]),
     workflow: actions(["list"]),
   }),
-  claude: subcommands({ plugin: actions(["list"]), mcp: actions(["list", "get"]) }),
+  claude: subcommands({
+    plugin: ([action = "", ...rest]) => action === "list"
+      || (action === "test" && NO_OPTIONS(rest)),
+    mcp: actions(["list", "get"]),
+  }),
 };
 // Stages that reshape the output fed to them, taking options only, so any other word is a file
 // they read. Scripted tools (sed, awk) can read files and are left out.
@@ -240,12 +274,18 @@ function startsWithSearchTool(token) {
   return isTool || isPhrase;
 }
 
+const NAME_EXPANSION = /\$(\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)/g;
+// A `$` that starts any other expansion: a positional or special parameter (`"$@"` yields several
+// words), `${...}` with an operator, `$(...)`, `$[...]` arithmetic, or one of zsh's (`"$=name"`
+// splits into words). A `$` before any other character, such as a regex's end anchor
+// (`"feature$|main"`, `"^remote: *$"`), stays literal in every shell.
+const OTHER_EXPANSION = /\$(?=[\w{([@*#?$!\-=~^+])/;
+
 // The quoted text starting at `at` as the shell reads it, with where it ends; undefined when no
-// quote starts there, null when it never closes, may expand inside double quotes (a backtick, or
-// a `$` anywhere but last, since each shell adds its own expansions, such as zsh's `"$=name"`),
-// which can run a command or yield several words (`"$@"`), or joins two lines with a backslash,
-// which Bash removes. A `$` right before the closing quote, such as a regex's end anchor
-// (`"^remote: *$"`), stays literal in every shell.
+// quote starts there, null when it never closes, holds an expansion other than a plain variable
+// inside double quotes, or a backtick, which can run a command or yield several words, or joins
+// two lines with a backslash, which Bash removes. Each plain variable is one EXPANSION in the
+// text: quoting keeps its value one word, but that word is unknown.
 function readQuoted(command, at) {
   const quote = command[at];
   if (quote !== "'" && quote !== '"') return undefined;
@@ -255,8 +295,9 @@ function readQuoted(command, at) {
   if (end >= command.length) return null;
   const text = command.slice(at + 1, end);
   if (quote === "'") return { text, end };
-  if (/`|\$(?!$)|\\\n/.test(text)) return null;
-  return { text: text.replace(/\\(["\\])/g, "$1"), end };
+  const named = text.replace(NAME_EXPANSION, EXPANSION);
+  if (/`|\\\n/.test(named) || OTHER_EXPANSION.test(named)) return null;
+  return { text: named.replace(/\\(["\\])/g, "$1"), end };
 }
 
 // Characters a reader can take for a word break or miss while Bash keeps them in a word: control
@@ -264,8 +305,8 @@ function readQuoted(command, at) {
 const UNREAD_CHARACTER = /(?![ \t\n])[\p{Cc}\p{Cf}\p{Z}]/u;
 
 // The command's words, operators and output redirections, read the way Bash reads quotes; null
-// when it holds what cannot be read word by word: an unclosed quote, an expansion in double
-// quotes, a backslash before a line break, an unread character anywhere, or any unquoted
+// when it holds what cannot be read word by word: an unclosed quote, an expansion other than a
+// plain variable in double quotes, a backslash before a line break, an unread character anywhere, or any unquoted
 // character the reading does not account for. A word spelled with a quote or a backslash says
 // so, since a quoted string can be a command another shell runs.
 function tokenize(command) {
@@ -410,10 +451,19 @@ function isReshaper(words) {
   return isInputSearch(words);
 }
 
-// A source passes when OUTPUT_SOURCES lists its command and says that use never prints a file.
+// A source passes when OUTPUT_SOURCES lists its command and says that use never prints a file, or
+// when the program is asked only for its version or its help.
 function isOutputSource([command = "", ...rest]) {
+  if (rest.length === 1 && (rest[0] === "--version" || rest[0] === "--help")) return true;
   const name = command.toLowerCase();
   return Object.hasOwn(OUTPUT_SOURCES, name) && OUTPUT_SOURCES[name](rest);
+}
+
+// Whether a word holding a variable's unknown value stands where the reading can still answer:
+// only as the program file an interpreter runs, which runsFile checks.
+function isReadableExpansion(words, at) {
+  const name = words[0]?.toLowerCase();
+  return at === 1 && Object.hasOwn(INTERPRETED_FILES, name) && INTERPRETED_FILES[name](words.slice(1));
 }
 
 // A search filters output, not code, when its `|` or `|&` pipeline starts with a command that never
@@ -478,6 +528,9 @@ function isGrepLikeShell(command, isRead) {
   if (isFirstAnswer && tokens.some(({ word, isQuoted }) => isQuoted && namesSearch(word))) return true;
   const runs = isFirstAnswer ? runsSearch : runsWrappedSearch;
   const commands = simpleCommands(tokens);
+  const hidesWord = ({ words }) => words.some((word, at) => word.includes(EXPANSION)
+    && !isReadableExpansion(words, at));
+  if (commands.some(hidesWord)) return isFirstAnswer;
   return commands.some(({ words }, index) => runs(words) && !isOutputFilter(commands, index));
 }
 
@@ -507,7 +560,7 @@ function blockMessage(indexFolder) {
     "  2. You're searching non-code content (markdown, binaries, .gitignored).",
     "  3. FindWright's tools are missing from this session.",
     "",
-    `Bypass (Bash or PowerShell only): include \`# ${BYPASS_MARKER} <reason>\` in the command.`,
+    `Bypass (a Bash, PowerShell or Monitor command): include \`# ${BYPASS_MARKER} <reason>\` in it.`,
     "The Grep and Glob tools have no bypass: run the same search with grep or rg in Bash,",
     "with the marker.",
   ].join("\n");
