@@ -276,10 +276,10 @@ function startsWithSearchTool(token) {
 
 const NAME_EXPANSION = /\$(\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)/g;
 // A `$` that starts any other expansion: a positional or special parameter (`"$@"` yields several
-// words), `${...}` with an operator, `$(...)`, or one of zsh's (`"$=name"` splits into words). A
-// `$` before any other character, such as a regex's end anchor (`"feature$|main"`, `"^remote: *$"`),
-// stays literal in every shell.
-const OTHER_EXPANSION = /\$(?=[\w{(@*#?$!\-=~^+])/;
+// words), `${...}` with an operator, `$(...)`, `$[...]` arithmetic, or one of zsh's (`"$=name"`
+// splits into words). A `$` before any other character, such as a regex's end anchor
+// (`"feature$|main"`, `"^remote: *$"`), stays literal in every shell.
+const OTHER_EXPANSION = /\$(?=[\w{([@*#?$!\-=~^+])/;
 
 // The quoted text starting at `at` as the shell reads it, with where it ends; undefined when no
 // quote starts there, null when it never closes, holds an expansion other than a plain variable
@@ -305,8 +305,8 @@ function readQuoted(command, at) {
 const UNREAD_CHARACTER = /(?![ \t\n])[\p{Cc}\p{Cf}\p{Z}]/u;
 
 // The command's words, operators and output redirections, read the way Bash reads quotes; null
-// when it holds what cannot be read word by word: an unclosed quote, an expansion in double
-// quotes, a backslash before a line break, an unread character anywhere, or any unquoted
+// when it holds what cannot be read word by word: an unclosed quote, an expansion other than a
+// plain variable in double quotes, a backslash before a line break, an unread character anywhere, or any unquoted
 // character the reading does not account for. A word spelled with a quote or a backslash says
 // so, since a quoted string can be a command another shell runs.
 function tokenize(command) {
