@@ -540,30 +540,32 @@ const namesQuotedSearch = ({ word, isQuoted }) => isQuoted && namesSearch(word);
 const hidesWord = ({ words }) => words.some((word, at) => word.includes(EXPANSION)
   && !isReadableExpansion(words, at));
 
-// The grep and rg options a search may carry and still have its places read:
+// The grep and rg options a search may carry and still have its places read, each taking the
+// same value in every version of the tool:
+// - flags, switches: letters and long options that take no value.
 // - values, long: letters and long options that take the next word as their value.
 // - counts: letters whose number is optional in some version (BSD grep -C), read only with the
 //   digits glued on.
-// - switches: long options without a value; longGlued: those whose value is optional, read only
-//   as `--name=value`.
-// A long option that is not one of these names whole, which GNU grep reads as any option it
-// abbreviates, and a bare count letter make the places unreadable. Any other letter is read as a
-// switch, so a value misread as an operand makes the place look inside the working folder, never
-// outside it. `-e` and `-f` (`--regexp`, `--file`) give the pattern, and `-f` names a file read.
-const placeOptions = ({ values, counts = "", long, switches, longGlued = "" }) => ({
-  values, counts, long: names(long), switches: names(switches), longGlued: names(longGlued),
+// - longGlued: long options whose value is optional in some version, read only as `--name=value`.
+// Any other option makes the places unreadable: a value taken for an operand would move the
+// pattern into a path's slot, and GNU grep also reads any long option it abbreviates.
+// `-e` and `-f` (`--regexp`, `--file`) give the pattern, and `-f` names a file read.
+const placeOptions = ({ flags, values, counts = "", long, switches, longGlued = "" }) => ({
+  flags, values, counts, long: names(long), switches: names(switches), longGlued: names(longGlued),
 });
 const PLACE_OPTIONS = {
   grep: placeOptions({
-    values: "efmABdD", counts: "C", long: "regexp file max-count after-context before-context"
-      + " include exclude exclude-from exclude-dir directories devices label binary-files",
+    flags: "ivcnowxEFGPqshHlLzabrRUI", values: "efmABdD", counts: "C",
+    long: "regexp file max-count after-context before-context include exclude exclude-from"
+      + " exclude-dir directories devices label binary-files",
     switches: `${GREP_LONG} recursive dereference-recursive no-messages initial-tab null`,
-    longGlued: "context color colour",
+    longGlued: "context",
   }),
   rg: placeOptions({
-    values: "efgtTmABCEjMr", long: "regexp file glob iglob type type-not max-count after-context"
-      + " before-context context encoding threads max-columns replace max-depth max-filesize sort"
-      + " sortr type-add pre pre-glob ignore-file path-separator color colors",
+    flags: "abcFHIiLlNnoPpqSsUuvwxz0.", values: "efgtTmABCEjMrd",
+    long: "regexp file glob iglob type type-not max-count after-context before-context context"
+      + " encoding threads max-columns replace max-depth max-filesize sort sortr type-add pre"
+      + " pre-glob ignore-file path-separator color colors",
     switches: `${RG.long.join(" ")} hidden no-ignore follow`,
   }),
 };
@@ -586,23 +588,27 @@ function placesOf(folder, words) {
 // One option word of a search: its name, and its value when the word or the next one holds it;
 // null when the option cannot be read for sure.
 function readPlaceOption(options, arg, next) {
-  if (arg.startsWith("--")) {
-    const [name, value] = arg.slice(2).split(/=(.*)/s);
-    const takesNext = options.long.includes(name);
-    if (!takesNext && !options.switches.includes(name) && !options.longGlued.includes(name)) {
-      return null;
+  if (arg.startsWith("--")) return readLongPlaceOption(options, arg, next);
+  for (let at = 1; at < arg.length; at++) {
+    const letter = arg[at];
+    if (options.flags.includes(letter)) continue;
+    const glued = arg.slice(at + 1);
+    if (options.counts.includes(letter)) {
+      return /^\d+$/.test(glued) ? { name: letter, value: glued, takesNext: false } : null;
     }
-    if (value !== undefined) return { name, value, takesNext: false };
-    return { name, value: takesNext ? next : undefined, takesNext };
+    if (!options.values.includes(letter)) return null;
+    return { name: letter, value: glued || next, takesNext: glued === "" };
   }
-  const at = [...arg.slice(1)]
-    .findIndex((letter) => options.values.includes(letter) || options.counts.includes(letter)) + 1;
-  if (at === 0) return { name: "", takesNext: false };
-  const glued = arg.slice(at + 1);
-  if (options.counts.includes(arg[at])) {
-    return /^\d+$/.test(glued) ? { name: arg[at], value: glued, takesNext: false } : null;
-  }
-  return { name: arg[at], value: glued || next, takesNext: glued === "" };
+  return { name: "", takesNext: false };
+}
+
+function readLongPlaceOption(options, arg, next) {
+  const [name, value] = arg.slice(2).split(/=(.*)/s);
+  const takesNext = options.long.includes(name);
+  const isGlued = options.longGlued.includes(name) && value !== undefined;
+  if (!takesNext && !isGlued && !options.switches.includes(name)) return null;
+  if (value !== undefined) return { name, value, takesNext: false };
+  return { name, value: takesNext ? next : undefined, takesNext };
 }
 
 // The pattern-or-path operands of a search and the pattern files it reads; null on a `-` operand,
