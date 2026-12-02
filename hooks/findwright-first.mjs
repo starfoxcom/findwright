@@ -615,18 +615,21 @@ function placesRead(commands, index, folder) {
   if (!read) return null;
   const paths = [...read.files, ...(read.givesPattern ? read.operands : read.operands.slice(1))];
   if (paths.length) return paths.map((path) => placeOf(folder, path));
-  return PIPES.includes(commands[index].operator) ? pipedFiles(commands, index, folder) : [folder];
+  if (!PIPES.includes(commands[index].operator)) return [folder];
+  // Only a search whose every option keeps it on its input reads the pipe: `-r` walks the folder.
+  return isInputSearch(commands[index].words) ? pipedFiles(commands, index, folder) : [folder];
 }
 
 // The working folder after a command. A `cd` to an absolute path moves it for what follows `&&`,
 // `;` or a line break; one in a pipe or behind `&` runs in a subshell and moves nothing. A
-// relative target can resolve through CDPATH, so it, `cd -`, `pushd`, `popd` and a `cd` before
-// `||` leave the folder unknown (null).
+// relative target can resolve through CDPATH, so it, `cd -`, `pushd`, `popd`, a `cd` before `||`
+// and one after `&&` or `||`, which may be skipped, leave the folder unknown (null).
 function nextFolder(commands, index, folder) {
   const { words, operator } = commands[index];
   if (!["cd", "pushd", "popd"].includes(words[0])) return folder;
   const after = commands[index + 1]?.operator;
   if (PIPES.includes(operator) || PIPES.includes(after) || after === "&") return folder;
+  if (operator === "&&" || operator === "||") return null;
   const target = words[0] === "cd" && words.length === 2 ? placeOf(folder ?? "/", words[1]) : null;
   const isAbsoluteTarget = target !== null && isAbsolute(words[1].replace(MSYS_DRIVE, "$1:/"));
   return isAbsoluteTarget && after !== "||" ? target : null;
