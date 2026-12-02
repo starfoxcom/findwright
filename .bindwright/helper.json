@@ -1,13 +1,13 @@
 {
-  "version": "7.26.3",
+  "version": "7.26.4",
   "node": {
-    "file": "bindwright-7.26.3.tgz",
-    "url": "https://github.com/starfoxcom/bindwright/releases/download/v7.26.3/bindwright-7.26.3.tgz",
-    "sha256": "6927d54083343fc8d8b3af7c03b77189f6a4cef786f46f78bde06d9f1693acee"
+    "file": "bindwright-7.26.4.tgz",
+    "url": "https://github.com/starfoxcom/bindwright/releases/download/v7.26.4/bindwright-7.26.4.tgz",
+    "sha256": "b67d048c5cf3b72f5dedb6a38eb50a1891c1b72d7f94a1d5ede1b8a7f4a2bb7a"
   },
   "python": {
-    "file": "bindwright-7.26.3-py3-none-any.whl",
-    "url": "https://github.com/starfoxcom/bindwright/releases/download/v7.26.3/bindwright-7.26.3-py3-none-any.whl",
-    "sha256": "dc050439570119f982e90bc05eef8e49908cec09d0741d18e529fc65422fabf9"
+    "file": "bindwright-7.26.4-py3-none-any.whl",
+    "url": "https://github.com/starfoxcom/bindwright/releases/download/v7.26.4/bindwright-7.26.4-py3-none-any.whl",
+    "sha256": "95049f623bc86665ac3eedd6d015d6e2dcc4233121f7cc76eb721e0e2acb9c40"
   }
 }
