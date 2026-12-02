@@ -564,14 +564,23 @@ const PLACE_OPTIONS = {
     values: "efgtTmABCEjMr", long: "regexp file glob iglob type type-not max-count after-context"
       + " before-context context encoding threads max-columns replace max-depth max-filesize sort"
       + " sortr type-add pre pre-glob ignore-file path-separator color colors",
-    switches: `${RG.long.join(" ")} hidden no-ignore follow files`,
+    switches: `${RG.long.join(" ")} hidden no-ignore follow`,
   }),
 };
 // Git Bash names a drive as `/c/...`.
 const MSYS_DRIVE = /^\/([A-Za-z])(\/|$)/;
 
+// The absolute path a word names; null on Windows for any other path from `/`, which Git Bash
+// maps through its own mount table (`/tmp`, `/usr`) or reads as a network share (`//host`).
 function placeOf(folder, word) {
-  return resolve(folder, process.platform === "win32" ? word.replace(MSYS_DRIVE, "$1:/") : word);
+  if (process.platform !== "win32") return resolve(folder, word);
+  if (word.startsWith("/") && !MSYS_DRIVE.test(word)) return null;
+  return resolve(folder, word.replace(MSYS_DRIVE, "$1:/"));
+}
+
+function placesOf(folder, words) {
+  const places = words.map((word) => placeOf(folder, word));
+  return places.includes(null) ? null : places;
 }
 
 // One option word of a search: its name, and its value when the word or the next one holds it;
@@ -629,7 +638,7 @@ function pipedFiles(commands, index, folder) {
   const [name = "", ...args] = source.words;
   if (PIPES.includes(source.operator) || name !== "cat" || args.includes("-")) return null;
   const files = args.filter((arg) => !arg.startsWith("-"));
-  return files.length ? files.map((file) => placeOf(folder, file)) : null;
+  return files.length ? placesOf(folder, files) : null;
 }
 
 // What a grep or rg run in `folder` reads: the paths it names, the files piped into it, or the
@@ -641,14 +650,15 @@ function placesRead(commands, index, folder) {
   if (!read) return null;
   const paths = read.givesPattern ? read.operands : read.operands.slice(1);
   const searched = searchedPlaces(commands, index, folder, paths);
-  return searched && [...searched, ...read.files.map((file) => placeOf(folder, file))];
+  const patternFiles = placesOf(folder, read.files);
+  return searched && patternFiles && [...searched, ...patternFiles];
 }
 
 // The places a search walks, apart from its pattern files: its paths, the files piped into it, or
 // the folder. Only a search whose every option keeps it on its input reads the pipe: `-r` walks
 // the folder.
 function searchedPlaces(commands, index, folder, paths) {
-  if (paths.length) return paths.map((path) => placeOf(folder, path));
+  if (paths.length) return placesOf(folder, paths);
   if (!PIPES.includes(commands[index].operator)) return [folder];
   return isInputSearch(commands[index].words) ? pipedFiles(commands, index, folder) : [folder];
 }
