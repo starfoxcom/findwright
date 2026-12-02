@@ -451,6 +451,10 @@ def repo_root():
     return folder
 
 
+# Path helpers generated from tools/guard_paths.py in Bindwright's repo by
+# tools/sync_guard_paths.py: edit them there, not here.
+
+
 def real_path(path):
     return os.path.normcase(os.path.realpath(path))
 
@@ -513,6 +517,9 @@ def trusted_folders(session):
                if os.path.isabs(entry)}
     return [entry for entry, real in folders.items()
             if real and real not in here and not any(is_within(real, repo) for repo in repos)]
+
+
+# End of the generated path helpers.
 
 
 def trusted_program(name):

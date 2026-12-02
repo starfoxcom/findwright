@@ -7,9 +7,12 @@ address, this hook asks GitHub's API for that pull request's body and changed fi
 branch, base and repo are the ones GitHub holds, never a guess from the command's text, and each
 file's path and patch arrive as separate JSON fields, never parsed out of diff text. When a line
 a file adds outside test files and the bind's record under .bindwright/ makes a write (an API
-call with a write method, or an HTTP client's post, put, patch or delete) and the body has no
-`Live check:` line, it appends the match to `<BINDWRIGHT_HOME>/live-check/observed.jsonl` and
-hands the session one line of context.
+call with a write method, or an HTTP client's post, put, patch or delete), neither the record
+nor the one the last update wrote (kept in git's folder, so a branch whose own record is older
+still knows the new text) holds that line for that file as Bindwright's own text, and the body
+has no `Live check:` line,
+it appends the match to `<BINDWRIGHT_HOME>/live-check/observed.jsonl` and hands the session one
+line of context.
 
 It never blocks: every outcome exits 0, so the log shows how often the note fires before any
 version refuses. Output with no github.com address, or with more than one, makes no note, and so
@@ -25,7 +28,7 @@ import subprocess
 import sys
 
 NOTE = ("Live check: this PR adds a write to an outside service and its body has no `Live check:` "
-        "line (testing.md § Test the real code)")
+        "line (`testing.md` § Test the real code)")
 HOME_VARIABLE = "BINDWRIGHT_HOME"
 LOG_PARTS = ("live-check", "observed.jsonl")
 # Two gh calls at most, inside the 30 s the settings entry gives the hook.
@@ -50,6 +53,9 @@ WRITE_PATTERNS = [re.compile(pattern, re.IGNORECASE) for pattern in (
     r"\bfetch\((?=.*\bmethod\s*:\s*[\"']?" + WRITE_METHOD + r"\b)",
 )]
 RECORD_FOLDER = ".bindwright"
+RECORD_FILE = "pristine.json"
+# In git's folder: the record the last update wrote, whichever branch it ran on.
+UPDATE_RECORD = "bindwright-pristine-after.json"
 TEST_FOLDERS = {"test", "tests", "__tests__", "spec"}
 TEST_NAME_MARKERS = ("_test.", ".test.", ".spec.")
 LIVE_CHECK_LINE = re.compile(r"(?:[-*] )?live check:", re.IGNORECASE)
@@ -64,8 +70,63 @@ def sends_nothing(path):
             or name.startswith("test_") or any(marker in name for marker in TEST_NAME_MARKERS))
 
 
-def write_lines(files):
-    """The lines the pull request's files add that make a write to an outside service.
+def bound_lines(session):
+    """Each file the bind's record holds, by repo path, as the set of its stripped lines: the
+    text Bindwright wrote, so a pull request that adds one of those lines adds Bindwright's
+    code, not the project's. A file an update held back to ship in a later PR has its new text
+    under `held`, and those lines count too, as do the lines of the record the last update wrote,
+    which a branch cut before that update merged lacks. The record is the first one found from
+    `session` up to its repo's top folder; empty when there is none, and a record that cannot be
+    read adds nothing."""
+    folder = os.path.abspath(session)
+    while not os.path.isfile(os.path.join(folder, RECORD_FOLDER, RECORD_FILE)):
+        parent = os.path.dirname(folder)
+        if parent == folder or os.path.exists(os.path.join(folder, ".git")):
+            return {}
+        folder = parent
+    bound = {}
+    git = git_folder(folder)
+    for path in (os.path.join(folder, RECORD_FOLDER, RECORD_FILE),
+                 git and os.path.join(git, UPDATE_RECORD)):
+        if path:
+            add_record_lines(path, bound)
+    return bound
+
+
+def git_folder(top):
+    """The repo's own git folder: `.git` itself, or the folder a worktree's `.git` file names.
+    Read from disk, so no git binary runs from the session's folder."""
+    marker = os.path.join(top, ".git")
+    if os.path.isdir(marker):
+        return marker
+    try:
+        with open(marker, encoding="utf-8") as handle:
+            line = handle.readline().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return os.path.join(top, line[len("gitdir:"):].strip()) if line.startswith("gitdir:") else None
+
+
+def add_record_lines(path, bound):
+    """Adds the stripped lines of each text the record at `path` holds, under `files` and
+    `held`, to `bound`; a record that is missing or not one adds nothing."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            record = json.load(handle)
+        files, held = record.get("files"), record.get("held")
+    except (OSError, ValueError, AttributeError):
+        return
+    if not isinstance(files, dict):
+        return
+    for texts in (files, held if isinstance(held, dict) else {}):
+        for name, text in texts.items():
+            if isinstance(text, str):
+                bound.setdefault(name, set()).update(line.strip() for line in text.split("\n"))
+
+
+def write_lines(files, bound=None):
+    """The lines the pull request's files add that make a write to an outside service, leaving
+    out each line `bound` (from bound_lines) holds for the same file.
 
     `files` is GitHub's list of changed files: each names its path in `filename` and holds its
     hunks in `patch`, so no line of content can be taken for a path. A hunk line ends only at
@@ -77,8 +138,10 @@ def write_lines(files):
         patch = changed.get("patch")
         if sends_nothing(changed["filename"]) or not isinstance(patch, str):
             continue
-        added += [line[1:].strip() for line in patch.split("\n")
-                  if line.startswith("+") and len(line) <= MAX_LINE_CHARS]
+        own = (bound or {}).get(changed["filename"], set())
+        lines = [line[1:].strip() for line in patch.split("\n")
+                 if line.startswith("+") and len(line) <= MAX_LINE_CHARS]
+        added += [line for line in lines if line not in own]
     return [line for line in added if any(pattern.search(line) for pattern in WRITE_PATTERNS)]
 
 
@@ -97,6 +160,10 @@ def json_documents(text):
 def has_live_check(body):
     """Whether a line of the body starts with `Live check:`, optionally as a list item."""
     return any(LIVE_CHECK_LINE.match(line) for line in body.split("\n"))
+
+
+# Path helpers generated from tools/guard_paths.py in Bindwright's repo by
+# tools/sync_guard_paths.py: edit them there, not here.
 
 
 def real_path(path):
@@ -163,6 +230,9 @@ def trusted_folders(session):
             if real and real not in here and not any(is_within(real, repo) for repo in repos)]
 
 
+# End of the generated path helpers.
+
+
 def gh(folders, *args):
     """What the gh in the trusted `folders` prints, decoded from its bytes so no line ending is
     rewritten, or None when none of them holds one, or it fails or runs out of time."""
@@ -172,10 +242,18 @@ def gh(folders, *args):
     # gh starts git itself, so its PATH holds only the trusted folders.
     env = dict(os.environ, PATH=os.pathsep.join(folders))
     try:
-        done = subprocess.run([found, *args], capture_output=True, timeout=GH_SECONDS, env=env)
+        process = subprocess.Popen([found, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, env=env)
     except (OSError, subprocess.SubprocessError):
         return None
-    return done.stdout.decode("utf-8", "replace") if done.returncode == 0 else None
+    try:
+        out, _ = process.communicate(timeout=GH_SECONDS)
+    except subprocess.TimeoutExpired:
+        # Waiting again for the output, as `subprocess.run` does, can outlast the hook's time: on Windows
+        # a child gh started keeps the pipe open after gh is killed.
+        process.kill()
+        return None
+    return out.decode("utf-8", "replace") if process.returncode == 0 else None
 
 
 def pr_address(event):
@@ -229,11 +307,12 @@ def observe(event):
     if not address:
         return False
     session = event.get("cwd")
-    folders = trusted_folders(session if isinstance(session, str) and session else os.getcwd())
+    session = session if isinstance(session, str) and session else os.getcwd()
+    folders = trusted_folders(session)
     pull_request = read_pull_request(folders, *address)
     if pull_request is None or has_live_check(pull_request[0]):
         return False
-    matches = write_lines(pull_request[1])
+    matches = write_lines(pull_request[1], bound_lines(session))
     if not matches:
         return False
     record("https://%s/%s/pull/%s" % (GITHUB_HOST, *address), matches)

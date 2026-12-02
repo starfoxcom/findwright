@@ -10,8 +10,13 @@
 # that order when an account has no room left.
 #
 # With --api-key it also reads an Anthropic API key and writes it as
-# ANTHROPIC_API_KEY: the reviews then try the key's credits first, and with
-# --accounts 0 the key is the only payer. A repository that still holds any
+# ANTHROPIC_API_KEY: every review's first run then goes to the key, before the
+# subscription, while the key's Console organization has credit, and with
+# --accounts 0 the key is the only payer. Credits bought in the Console keep
+# the key paying for every review at API prices until they are spent, and
+# auto-reload buys more, so set a monthly spend limit in the Console first,
+# on the organization or on a workspace of the key's own (the default
+# workspace cannot have one). A repository that still holds any
 # account token (CLAUDE_CODE_OAUTH_TOKEN to _5) keeps the subscription for the
 # backup, and for the main attempt too while it holds CLAUDE_CODE_OAUTH_TOKEN,
 # so remove each one there to run every attempt on the key.
@@ -57,7 +62,9 @@ Usage: set-review-tokens.sh --accounts N [--api-key] [--ceiling P] [--orgs | --r
                        'claude setup-token' signed in to that account.
                        0 needs --api-key: the reviews run on the key alone.
   --api-key            Also ask for an Anthropic API key (from the Claude
-                       Console) and set it as ANTHROPIC_API_KEY.
+                       Console) and set it as ANTHROPIC_API_KEY. Every
+                       review's first run then bills the key while it has
+                       credit; set a spend limit in the Console first.
   --ceiling P          The plan use, 1 to 100 percent, at which a review
                        moves to the next account, set as the variable
                        REVIEW_ACCOUNT_CEILING (default: the percent the
@@ -159,6 +166,10 @@ read_tokens() {
 
 read_key() {
   [ "$WITH_KEY" = 1 ] || return 0
+  printf '%s\n' "Every review's first run bills this key, before the subscription, while its" \
+    "Console organization has credit, at API prices. Auto-reload buys more as it runs low:" \
+    "set a monthly spend limit in the Claude Console first, on the organization or on" \
+    "a workspace of the key's own (the default workspace cannot have one)." >&2
   printf "API key (input hidden): " >&2
   IFS= read -rs KEY \
     || die "no API key: run this in a terminal of your own, where it can ask for it"

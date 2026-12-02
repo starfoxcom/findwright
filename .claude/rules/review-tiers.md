@@ -16,7 +16,7 @@ The gate's settings live in `.github/review-gate.yml` (models, runner, the proje
 - 🟢 LGTM only when the review is fully clean: no caveats, no nits, no "non-blocking" findings.
 - 🔴 Blocking when any real finding exists, however it is framed. "LGTM with caveats" is 🔴.
 - Style preferences and speculative future-proofing are dropped, not listed as minor.
-- Findings in Bindwright's own template text, listed under "Upstream: Bindwright template text" as `.github/review-guide.md` says, are not this PR's: they go upstream and leave the verdict as it is. Only the files the pre-screen report itself lists count; a review without that report treats none as listed.
+- Findings in Bindwright's own template text, listed under "Upstream: Bindwright template text" as `.github/review-guide.md` says, are not this PR's: they go upstream and leave the verdict as it is. Only the files the workflow's own template check lists count: the first section of the routine review's pre-screen report, and the block above the request in the deep review's brief; a review without that list treats none as listed.
 
 A 🟢 that carries findings lets them merge and come back later as the same review.
 
@@ -47,7 +47,7 @@ A finding belongs to the PR when the PR causes it: a regression from the base br
 - Write this bar into every reviewer prompt from the first round, local or CI, before any finding arrives.
 - When a review reports, sort each finding against the bar before touching code. Fix only what passes it, plus the other copies of that same mistake (§ After a 🔴), with the smallest change, and add no features while fixing.
 - A round is green only when the PR merges at its head. One whose checks all passed but was followed by another push instead, for a conflict with its base or any other reason, counts red.
-- Research before the PR opens, and again before the fix of every red round: look up at least five ways others solved the same problem, compare them against each other, and build on the simplest one that removes the whole class. One search is a guess, and a fix written before the research tends to patch the next finding instead of the class.
+- Research before the PR opens, and again before the fix of every red round: look up at least five ways others solved the same problem, compare them against each other, and build on the simplest one that removes the whole class. One search is a guess, and a fix written before the research tends to patch the next finding instead of the class. A PR that brings no change of its own, such as a cascade whose every commit is already on a branch of the remote whose rules require a pull request, has no design to research.
 - The 10th red round in a row is the hard stop: close the PR without merging, then rebuild the change from its base branch in a new PR, with that round's findings fixed in the rebuild and a `Rebuilds #<old number>` line in its body. The new PR starts its own count.
 - A PR closed unmerged for good carries a label that says why: `dropped: no fix` when no fix was found, `dropped: not needed` when it has no reason left to exist. Create each label once with `gh label create`. The review counts read the line and the labels.
 
@@ -59,4 +59,4 @@ Without the bar, each fix adds surface for the next round to find, and the round
 
 ## Local session's job
 
-Push, open the PR, watch the checks (see `token-efficiency.md`), and merge once every check has settled, the `Review gate` is 🟢 and every other required check passes. A PR whose base branch was changed, such as a stacked PR retargeted after its parent merged, starts no checks: push a commit, an empty one if nothing else changed. Push one the same way to run the review again after a fix that touches only the PR body. If `needs-deep-review` appears but no deep review starts within a few minutes, report it instead of starting one yourself.
+Push, open the PR, watch the checks (see `token-efficiency.md`), and merge once every check has settled, the `Review gate` is 🟢 and every other required check passes. A PR whose base branch was changed, such as a stacked PR retargeted after its parent merged, starts no checks: push a commit, an empty one if nothing else changed. Push one the same way to run the review again after a fix that touches only the PR body. Never close and reopen a PR to run its review again: a second run on the same head commit can write its result into the first run's gate check, and the merge then reports `Review gate` as expected. If `needs-deep-review` appears but no deep review starts within a few minutes, report it instead of starting one yourself.

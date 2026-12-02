@@ -13,9 +13,15 @@
 checks: one
 
 # The runner label (runs-on) for the review jobs; several labels, comma
-# separated, pick a self-hosted runner ("self-hosted, linux"). Run such a
-# runner under an account of its own with no Claude Code setup: the
-# reviewers load that account's user settings, hooks and instructions.
+# separated, pick a self-hosted runner ("self-hosted, linux"). Give each
+# job on such a runner a fresh VM or container, removed after it
+# (config.sh --ephemeral alone only unregisters the runner after one job),
+# since a reused machine keeps what a review leaves behind, files and
+# processes, beside the next job's account tokens. Run it under an
+# account of its own with no Claude Code setup: the reviewers load that
+# account's user settings, hooks and instructions. The jobs call bash, git,
+# gh, python3, jq, curl, tar and sha256sum, which GitHub's hosted Ubuntu
+# runners carry; install each on a self-hosted one.
 # On a Linux runner (WSL counts) without a Linux Node 22 or newer and
 # npm, each review job downloads the
 # official Node build into its temp folder, checked against a pinned

@@ -19,6 +19,7 @@ readonly ACTIONS_APP_ID=15368
 readonly LABEL="needs-deep-review"
 readonly TOKEN_SECRET="CLAUDE_CODE_OAUTH_TOKEN"
 readonly KEY_SECRET="ANTHROPIC_API_KEY"
+readonly KEY_SPEND="the key bills every review at API prices while its Console organization has credit; auto-reload buys more as it runs low, so keep a monthly spend limit in the Claude Console, on the organization, or on a workspace of the key's own (the default workspace cannot have one)"
 # Kept current only under `checks: two` in .github/review-gate.yml. Under
 # `checks: one` nothing reports it, so a branch rule requiring it blocks
 # every PR.
@@ -103,14 +104,40 @@ parse_args() {
   validate_args
 }
 
-# A text answer setup saved in this folder's .bindwright/project.json, or
-# nothing without one.
+# A text answer setup saved under "advanced" in this folder's
+# .bindwright/project.json, or nothing without one, when the file or its
+# "advanced" is not an object, or when the answer is not printable ASCII.
+# Setup runs on Python 3.8+ or Node, so either parses the file, and both give
+# the same result for any file RFC 8259 asks a JSON parser to accept, short of
+# nesting deeper than a parser supports, a limit it leaves to each one.
 saved_answer() {
-  local root
+  local root file py
   root=$(git rev-parse --show-toplevel 2> /dev/null) || root=.
-  [ -f "$root/.bindwright/project.json" ] || return 0
-  sed -nE "s/^[[:space:]]*\"$1\":[[:space:]]*\"([^\"]*)\".*/\1/p" \
-    "$root/.bindwright/project.json" | head -n 1
+  file="$root/.bindwright/project.json"
+  [ -f "$file" ] || return 0
+  for py in python3 python py; do
+    if "$py" -I -c 'import sys; sys.exit(sys.version_info < (3, 8))' > /dev/null 2>&1; then
+      "$py" -I -c 'import json, sys
+def refuse(constant):
+    raise ValueError(constant)
+with open(sys.argv[1], encoding="utf-8-sig") as answers:
+    data = json.load(answers, parse_constant=refuse, parse_int=float)
+advanced = data.get("advanced") if isinstance(data, dict) else None
+value = advanced.get(sys.argv[2]) if isinstance(advanced, dict) else None
+if isinstance(value, str) and all(" " <= c <= "~" for c in value):
+    sys.stdout.write(value)' "$file" "$1" 2> /dev/null || die "$file could not be read as JSON"
+      return 0
+    fi
+  done
+  command -v node > /dev/null || die "reading $file needs Python 3.8+ or Node"
+  node -e 'const [file, key] = process.argv.slice(1);
+const text = new TextDecoder("utf-8", { fatal: true }).decode(require("fs").readFileSync(file));
+const data = JSON.parse(text);
+const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+const advanced = isObject(data) ? data.advanced : undefined;
+const value = isObject(advanced) ? advanced[key] : undefined;
+if (typeof value === "string" && /^[ -~]*$/.test(value)) process.stdout.write(value);' "$file" "$1" \
+    2> /dev/null || die "$file could not be read as JSON"
 }
 
 # Names end up inside jq programs and JSON text, so anything that could
@@ -146,9 +173,10 @@ preflight() {
   admin=$(gh api "repos/$REPO" --jq .permissions.admin) || die "cannot read $REPO"
   [ "$admin" = true ] || die "$REPO: reading and changing its settings needs admin access"
   DEFAULT_BRANCH=$(gh api "repos/$REPO" --jq .default_branch)
-  local has_develop=false
+  local has_develop=false branching
   if branch_exists develop; then has_develop=true; fi
-  case "$(saved_answer branching)" in
+  branching=$(saved_answer branching)
+  case "$branching" in
     gitflow) GITFLOW=true ;;
     trunk) GITFLOW=false ;;
     *) GITFLOW=$has_develop ;;
@@ -280,6 +308,7 @@ step_secrets() {
     else
       ok "secret $KEY_SECRET, with no account token: every review runs on the API key"
     fi
+    note "$KEY_SPEND"
     step_account_secrets "$names"
     return
   elif grep -qE "^${TOKEN_SECRET}_[2-5]$" <<< "$names"; then
@@ -294,7 +323,8 @@ step_secrets() {
   fi
   step_account_secrets "$names"
   if grep -qxF "$KEY_SECRET" <<< "$names"; then
-    ok "secret $KEY_SECRET (reviews try the API credits first)"
+    ok "secret $KEY_SECRET (every review's first run goes to the key, before the subscription)"
+    note "$KEY_SPEND"
   else
     note "no $KEY_SECRET secret: reviews run on the subscription only (optional)"
   fi

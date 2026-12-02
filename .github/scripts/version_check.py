@@ -111,24 +111,29 @@ def git_program():
     return found
 
 
-def trusted_folders(session):
-    """The absolute PATH folders a repo cannot have shipped a program in, or None when the folders
-    cannot be read, as when the current folder was deleted. A PATH folder that is relative (a `.`),
-    is the session folder or the current folder, or sits in a folder repo_folder gives for the
-    session folder, as reached or with its links followed, is skipped, and Windows's search of the
-    current folder first is switched off.
-    Every program a guard runs is found here, always from the session folder, never from a repo
-    root found later, so every guard trusts the same folders."""
-    os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
+# Path helpers generated from tools/guard_paths.py in Bindwright's repo by
+# tools/sync_guard_paths.py: edit them there, not here.
+
+
+def real_path(path):
+    return os.path.normcase(os.path.realpath(path))
+
+
+def resolved(entry):
+    """`entry` resolved, or None when it cannot be, as Windows reports for a share that refuses the
+    sign-in; such a folder is never searched."""
     try:
-        here = {real_path(place) for place in (session, os.getcwd())}
-        repos = {repo_folder(session), repo_folder(session, follow_links=False)} - {None}
+        return real_path(entry)
     except OSError:
         return None
-    folders = {entry: resolved(entry) for entry in os.environ.get("PATH", "").split(os.pathsep)
-               if os.path.isabs(entry)}
-    return [entry for entry, real in folders.items()
-            if real and real not in here and not any(is_within(real, repo) for repo in repos)]
+
+
+def is_within(folder, top):
+    """Whether `folder` is `top` or below it; two paths on different drives never are."""
+    try:
+        return os.path.commonpath([folder, top]) == top
+    except ValueError:
+        return False
 
 
 def repo_folder(start, follow_links=True):
@@ -154,25 +159,27 @@ def repo_folder(start, follow_links=True):
         folder = parent
 
 
-def real_path(path):
-    return os.path.normcase(os.path.realpath(path))
-
-
-def resolved(entry):
-    """`entry` resolved, or None when it cannot be, as Windows reports for a share that refuses the
-    sign-in; such a folder is never searched."""
+def trusted_folders(session):
+    """The absolute PATH folders a repo cannot have shipped a program in, or None when the folders
+    cannot be read, as when the current folder was deleted. A PATH folder that is relative (a `.`),
+    is the session folder or the current folder, or sits in a folder repo_folder gives for the
+    session folder, as reached or with its links followed, is skipped, and Windows's search of the
+    current folder first is switched off.
+    Every program a guard runs is found here, always from the session folder, never from a repo
+    root found later, so every guard trusts the same folders."""
+    os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
     try:
-        return real_path(entry)
+        here = {real_path(place) for place in (session, os.getcwd())}
+        repos = {repo_folder(session), repo_folder(session, follow_links=False)} - {None}
     except OSError:
         return None
+    folders = {entry: resolved(entry) for entry in os.environ.get("PATH", "").split(os.pathsep)
+               if os.path.isabs(entry)}
+    return [entry for entry, real in folders.items()
+            if real and real not in here and not any(is_within(real, repo) for repo in repos)]
 
 
-def is_within(folder, top):
-    """Whether `folder` is `top` or below it; two paths on different drives never are."""
-    try:
-        return os.path.commonpath([folder, top]) == top
-    except ValueError:
-        return False
+# End of the generated path helpers.
 
 
 def git(*args):

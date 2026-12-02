@@ -212,10 +212,47 @@ const WILDCARD = /[*?]/;
 // git ls-files output for the largest repos fits in 256 MB.
 const GIT_LIST_MAX_BYTES = 256 * 1024 * 1024;
 
+const isAttributesFile = (path) => path === ".gitattributes" || path.endsWith("/.gitattributes");
+// The last answer of generatedFiles, reused while the file list and its .gitattributes files
+// stay the same, since asking git costs a process on every call.
+let lastGenerated = { key: null, files: new Set() };
+
+function attributesKey(root, paths) {
+  const stamps = paths.filter(isAttributesFile).map((path) => {
+    try {
+      const stat = statSync(join(root, path));
+      return `${path}:${stat.size}:${stat.mtimeMs}`;
+    } catch {
+      return path;
+    }
+  });
+  return stamps.length ? `${root}\0${stamps.join("\0")}\0${paths.join("\0")}` : null;
+}
+
+// The paths a repo's .gitattributes files mark `linguist-generated` (or `=true`), the mark GitHub
+// reads to collapse machine-written files in diffs. git prints path, attribute and value for each
+// path, each ending in a NUL. A repo with no .gitattributes file is not asked about.
+function generatedFiles(root, paths) {
+  const key = attributesKey(root, paths);
+  if (key === null) return new Set();
+  if (key === lastGenerated.key) return lastGenerated.files;
+  const output = execFileSync("git", ["check-attr", "-z", "--stdin", "linguist-generated"],
+    { cwd: root, input: paths.join("\0"), maxBuffer: GIT_LIST_MAX_BYTES }).toString("utf8").split("\0");
+  const files = new Set();
+  for (let at = 0; at + 2 < output.length; at += 3) {
+    if (output[at + 2] === "set" || output[at + 2] === "true") files.add(output[at]);
+  }
+  lastGenerated = { key, files };
+  return files;
+}
+
+// The files git lists, less those marked generated; an include can still take one back in.
 export function listFiles(root, config) {
   const git = execFileSync("git", ["ls-files", "-co", "--exclude-standard", "-z"],
     { cwd: root, maxBuffer: GIT_LIST_MAX_BYTES });
-  const files = new Set(git.toString("utf8").split("\0").filter(Boolean));
+  const listed = git.toString("utf8").split("\0").filter(Boolean);
+  const generated = generatedFiles(root, listed);
+  const files = new Set(listed.filter((path) => !generated.has(path)));
   for (const glob of (config.include ?? []).filter(insideRepo)) {
     const base = glob.split("/").filter((part) => !WILDCARD.test(part));
     const start = WILDCARD.test(glob)

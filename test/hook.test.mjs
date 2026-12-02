@@ -25,6 +25,8 @@ const call = (toolName, toolInput, cwd) =>
 const shell = (command, cwd = indexed) => call("Bash", { command }, cwd);
 
 const deepInside = join(indexed, "src", "deep");
+const slashes = (path) => path.replaceAll("\\", "/");
+const outsideFile = slashes(join(plain, "package.json"));
 const ROWS = [
   ["Grep in an indexed folder is blocked", call("Grep", { pattern: "foo" }, indexed), true],
   ["Glob in an indexed folder is blocked", call("Glob", { pattern: "*.mjs" }, indexed), true],
@@ -143,6 +145,27 @@ const ROWS = [
   ["a quoted end anchor in the pattern is allowed", shell('git push 2>&1 | grep -v "^remote: *$"'), false],
   ["a quoted zsh expansion, which can split into grep options, is blocked",
     shell("o='-rn TODO src'; ls | grep \"$=o\""), true],
+  ["a quoted $ before a character that starts no expansion is allowed",
+    shell('git branch -a | grep -cE "feature$|main"'), false],
+  ["a quoted positional parameter, which can be an option, is blocked", shell('ls | grep "$1"'), true],
+  ["grep filtering a plugin test run is allowed",
+    shell('claude plugin test . 2>&1 | grep -E "fail|pass$"'), false],
+  ["a program asked for its version is allowed", shell("git --version | grep -i git"), false],
+  ["a program asked for its version and given a file is blocked",
+    shell("cat --version src/a.mjs | grep foo"), true],
+  ["grep filtering a commit's hook output is allowed",
+    shell('git commit -m "fix: x" 2>&1 | grep -E "fail|pass"'), false],
+  ["grep after a commit that prints its diff is blocked", shell("git commit -v -m x | grep foo"), true],
+  ["a script named by a quoted variable path is allowed",
+    shell('python "$H/engine/home.py" list-hooks | grep -i findwright'), false],
+  ["a script named by an unquoted variable, which can split into options, is blocked",
+    shell("python $H/x.py | grep foo"), true],
+  ["a quoted variable as the pattern, which can be an option, is blocked", shell('ls | grep "$P"'), true],
+  ["an npm option after npm test is blocked",
+    shell("npm test --node-options=--require=./a.cjs | grep foo"), true],
+  ["go test running each test binary through another program is blocked",
+    shell("go test -exec ./x.sh ./... | grep ok"), true],
+  ["go test with its listed options is allowed", shell("go test -v -run TestX ./... | grep FAIL"), false],
   ["node --test naming the test files is allowed", shell("node --test test/x.test.mjs | grep fail"), false],
   ["an interpreter option before the program file is blocked",
     shell("node --require ./a.cjs tools/x.mjs | grep foo"), true],
@@ -168,6 +191,42 @@ const ROWS = [
     call("PowerShell", { command: "findstr foo a.txt" }, indexed), true],
   ["ls is allowed", shell("ls"), false],
   ["grep outside an indexed folder is allowed", shell("grep -rn foo .", plain), false],
+  ["grep of a file outside the index is allowed from inside",
+    shell(`grep '"version"' "${outsideFile}"`), false],
+  ["a file outside the index piped to grep is allowed from inside",
+    shell(`cat "${outsideFile}" | grep version`), false],
+  ["a recursive grep behind a piped file outside the index walks the folder and is blocked",
+    shell(`cat "${outsideFile}" | grep -rn version`), true],
+  ["a cd that a failed test can skip leaves the place unknown",
+    shell(`test -d "${slashes(plain)}" && cd "${slashes(plain)}" && grep -rn foo .`), true],
+  ["grep of a file inside the index beside one outside is blocked",
+    shell(`grep version "${outsideFile}" src/a.mjs`), true],
+  ["a bare grep -C, whose number BSD grep makes optional, leaves the places unknown",
+    shell(`grep -C TODO src/a.mjs "${outsideFile}"`), true],
+  ["a grep -C with its number glued on reads a file outside the index",
+    shell(`grep -C3 version "${outsideFile}"`), false],
+  ["a bare grep --context, whose value one version requires, leaves the places unknown",
+    shell(`grep -rn --context 2 "${outsideFile}"`), true],
+  ["a short option the hook does not know leaves the places unknown",
+    shell(`grep -X 2 "${outsideFile}"`), true],
+  ["rg --files, which takes no pattern, leaves the places unknown",
+    shell(`rg --files src "${outsideFile}"`), true],
+  ["a path from / that Git Bash maps through its mount table leaves the place unknown on Windows",
+    shell("grep -n version /usr/share/notes.txt"), process.platform === "win32"],
+  ["an abbreviated long option, which GNU grep accepts, leaves the places unknown",
+    shell(`grep --regex=TODO src/a.mjs "${outsideFile}"`), true],
+  ["a cd to an absolute folder outside the index lets a grep it gates through",
+    shell(`cd "${slashes(plain)}" && grep -n version package.json`), false],
+  ["a cd that can fail before ; leaves the place unknown",
+    shell(`cd "${slashes(plain)}/missing"; grep -rn foo .`), true],
+  ["a search after the && chain of a cd is judged by the working folder",
+    shell(`cd "${slashes(plain)}" && grep a package.json; grep -rn b .`), true],
+  ["a pattern file outside the index does not stand in for the folder a search walks",
+    shell(`rg -f "${outsideFile}"`), true],
+  ["a cd to a relative folder, which CDPATH can send elsewhere, is judged by the working folder",
+    shell("cd ../plain && grep -n version package.json"), true],
+  ["a recursive grep of a folder that holds the index is blocked",
+    shell(`grep -rn foo "${slashes(root)}"`), true],
   ["the bypass marker lets grep through",
     shell("grep -rn foo . # FINDWRIGHT_BYPASS: markdown only"), false],
   ["a Read call is never blocked",
@@ -177,6 +236,17 @@ const ROWS = [
   ["empty stdin fails open", "", false],
   ["a non-object payload fails open", "42", false],
 ];
+
+if (process.platform === "win32") {
+  const gitBashPath = slashes(indexed)
+    .replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`);
+  ROWS.push(["a Git Bash drive path into the index is blocked",
+    shell(`grep -rn foo "${gitBashPath}"`, plain), true]);
+}
+
+test("the refusal says the bypass marker works in a Monitor command too", () => {
+  assert.match(run(shell("grep -rn foo .")).stderr, /Bash, PowerShell or Monitor command/);
+});
 
 for (const [name, stdin, blocked] of ROWS) {
   test(name, () => {
