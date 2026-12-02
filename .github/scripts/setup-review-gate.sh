@@ -19,6 +19,7 @@ readonly ACTIONS_APP_ID=15368
 readonly LABEL="needs-deep-review"
 readonly TOKEN_SECRET="CLAUDE_CODE_OAUTH_TOKEN"
 readonly KEY_SECRET="ANTHROPIC_API_KEY"
+readonly KEY_SPEND="the key bills every review at API prices while its Console organization has credit; auto-reload buys more as it runs low, so keep a monthly spend limit in the Claude Console, on the organization, or on a workspace of the key's own (the default workspace cannot have one)"
 # Kept current only under `checks: two` in .github/review-gate.yml. Under
 # `checks: one` nothing reports it, so a branch rule requiring it blocks
 # every PR.
@@ -307,6 +308,7 @@ step_secrets() {
     else
       ok "secret $KEY_SECRET, with no account token: every review runs on the API key"
     fi
+    note "$KEY_SPEND"
     step_account_secrets "$names"
     return
   elif grep -qE "^${TOKEN_SECRET}_[2-5]$" <<< "$names"; then
@@ -321,7 +323,8 @@ step_secrets() {
   fi
   step_account_secrets "$names"
   if grep -qxF "$KEY_SECRET" <<< "$names"; then
-    ok "secret $KEY_SECRET (reviews try the API credits first)"
+    ok "secret $KEY_SECRET (every review's first run goes to the key, before the subscription)"
+    note "$KEY_SPEND"
   else
     note "no $KEY_SECRET secret: reviews run on the subscription only (optional)"
   fi
