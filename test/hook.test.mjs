@@ -143,6 +143,27 @@ const ROWS = [
   ["a quoted end anchor in the pattern is allowed", shell('git push 2>&1 | grep -v "^remote: *$"'), false],
   ["a quoted zsh expansion, which can split into grep options, is blocked",
     shell("o='-rn TODO src'; ls | grep \"$=o\""), true],
+  ["a quoted $ before a character that starts no expansion is allowed",
+    shell('git branch -a | grep -cE "feature$|main"'), false],
+  ["a quoted positional parameter, which can be an option, is blocked", shell('ls | grep "$1"'), true],
+  ["grep filtering a plugin test run is allowed",
+    shell('claude plugin test . 2>&1 | grep -E "fail|pass$"'), false],
+  ["a program asked for its version is allowed", shell("git --version | grep -i git"), false],
+  ["a program asked for its version and given a file is blocked",
+    shell("cat --version src/a.mjs | grep foo"), true],
+  ["grep filtering a commit's hook output is allowed",
+    shell('git commit -m "fix: x" 2>&1 | grep -E "fail|pass"'), false],
+  ["grep after a commit that prints its diff is blocked", shell("git commit -v -m x | grep foo"), true],
+  ["a script named by a quoted variable path is allowed",
+    shell('python "$H/engine/home.py" list-hooks | grep -i findwright'), false],
+  ["a script named by an unquoted variable, which can split into options, is blocked",
+    shell("python $H/x.py | grep foo"), true],
+  ["a quoted variable as the pattern, which can be an option, is blocked", shell('ls | grep "$P"'), true],
+  ["an npm option after npm test is blocked",
+    shell("npm test --node-options=--require=./a.cjs | grep foo"), true],
+  ["go test running each test binary through another program is blocked",
+    shell("go test -exec ./x.sh ./... | grep ok"), true],
+  ["go test with its listed options is allowed", shell("go test -v -run TestX ./... | grep FAIL"), false],
   ["node --test naming the test files is allowed", shell("node --test test/x.test.mjs | grep fail"), false],
   ["an interpreter option before the program file is blocked",
     shell("node --require ./a.cjs tools/x.mjs | grep foo"), true],
@@ -169,14 +190,17 @@ const ROWS = [
   ["ls is allowed", shell("ls"), false],
   ["grep outside an indexed folder is allowed", shell("grep -rn foo .", plain), false],
   ["the bypass marker lets grep through",
-    shell("grep -rn foo . # FINDWRIGHT_BYPASS: markdown only"), false],
-  ["a Read call is never blocked",
+    shell("grep -rn foo . # FINDWRIGHT_BYPASS: markdown only"), false],  ["a Read call is never blocked",
     call("Read", { file_path: join(indexed, "a.mjs") }, indexed), false],
   ["a non-string command fails open", call("Bash", { command: 5 }, indexed), false],
   ["malformed JSON fails open", "{not json", false],
   ["empty stdin fails open", "", false],
   ["a non-object payload fails open", "42", false],
 ];
+
+test("the refusal says the bypass marker works in a Monitor command too", () => {
+  assert.match(run(shell("grep -rn foo .")).stderr, /Bash, PowerShell or Monitor command/);
+});
 
 for (const [name, stdin, blocked] of ROWS) {
   test(name, () => {
