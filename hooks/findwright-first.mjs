@@ -540,39 +540,79 @@ const namesQuotedSearch = ({ word, isQuoted }) => isQuoted && namesSearch(word);
 const hidesWord = ({ words }) => words.some((word, at) => word.includes(EXPANSION)
   && !isReadableExpansion(words, at));
 
-// The grep and rg options that take the next word as their value; any other option is read as a
-// switch, so a value misread as an operand makes the place look inside the working folder, never
-// outside it. `-e` and `-f` (`--regexp`, `--file`) give the pattern, and `-f` names a file read.
+// The grep and rg options a search may carry and still have its places read, each taking the
+// same value in every version of the tool:
+// - flags, switches: letters and long options that take no value.
+// - values, long: letters and long options that take the next word as their value.
+// - counts: letters whose number is optional in some version (BSD grep -C), read only with the
+//   digits glued on.
+// - longGlued: long options whose value is optional in some version, read only as `--name=value`.
+// Any other option makes the places unreadable: a value taken for an operand would move the
+// pattern into a path's slot, and GNU grep also reads any long option it abbreviates.
+// `-e` and `-f` (`--regexp`, `--file`) give the pattern, and `-f` names a file read.
+const placeOptions = ({ flags, values, counts = "", long, switches, longGlued = "" }) => ({
+  flags, values, counts, long: names(long), switches: names(switches), longGlued: names(longGlued),
+});
 const PLACE_OPTIONS = {
-  grep: { values: "efmABCdD", long: names("regexp file max-count after-context before-context"
-    + " context include exclude exclude-from exclude-dir directories devices label binary-files") },
-  rg: { values: "efgtTmABCEjMr", long: names("regexp file glob iglob type type-not max-count"
-    + " after-context before-context context encoding threads max-columns replace max-depth"
-    + " max-filesize sort sortr type-add pre pre-glob ignore-file path-separator") },
+  grep: placeOptions({
+    flags: "ivcnowxEFGPqshHlLzabrRUI", values: "efmABdD", counts: "C",
+    long: "regexp file max-count after-context before-context include exclude exclude-from"
+      + " exclude-dir directories devices label binary-files",
+    switches: `${GREP_LONG} recursive dereference-recursive no-messages initial-tab null`,
+    longGlued: "context",
+  }),
+  rg: placeOptions({
+    flags: "abcFHIiLlNnoPpqSsUuvwxz0.", values: "efgtTmABCEjMrd",
+    long: "regexp file glob iglob type type-not max-count after-context before-context context"
+      + " encoding threads max-columns replace max-depth max-filesize sort sortr type-add pre"
+      + " pre-glob ignore-file path-separator color colors",
+    switches: `${RG.long.join(" ")} hidden no-ignore follow`,
+  }),
 };
 // Git Bash names a drive as `/c/...`.
 const MSYS_DRIVE = /^\/([A-Za-z])(\/|$)/;
 
+// The absolute path a word names; null on Windows for any other path from `/`, which Git Bash
+// maps through its own mount table (`/tmp`, `/usr`) or reads as a network share (`//host`).
 function placeOf(folder, word) {
-  return resolve(folder, process.platform === "win32" ? word.replace(MSYS_DRIVE, "$1:/") : word);
+  if (process.platform !== "win32") return resolve(folder, word);
+  if (word.startsWith("/") && !MSYS_DRIVE.test(word)) return null;
+  return resolve(folder, word.replace(MSYS_DRIVE, "$1:/"));
 }
 
-// One option word of a search: its name, and its value when the word or the next one holds it.
+function placesOf(folder, words) {
+  const places = words.map((word) => placeOf(folder, word));
+  return places.includes(null) ? null : places;
+}
+
+// One option word of a search: its name, and its value when the word or the next one holds it;
+// null when the option cannot be read for sure.
 function readPlaceOption(options, arg, next) {
-  if (arg.startsWith("--")) {
-    const [name, value] = arg.slice(2).split(/=(.*)/s);
-    if (value !== undefined) return { name, value, takesNext: false };
-    const takesNext = options.long.includes(name);
-    return { name, value: takesNext ? next : undefined, takesNext };
+  if (arg.startsWith("--")) return readLongPlaceOption(options, arg, next);
+  for (let at = 1; at < arg.length; at++) {
+    const letter = arg[at];
+    if (options.flags.includes(letter)) continue;
+    const glued = arg.slice(at + 1);
+    if (options.counts.includes(letter)) {
+      return /^\d+$/.test(glued) ? { name: letter, value: glued, takesNext: false } : null;
+    }
+    if (!options.values.includes(letter)) return null;
+    return { name: letter, value: glued || next, takesNext: glued === "" };
   }
-  const at = [...arg.slice(1)].findIndex((letter) => options.values.includes(letter)) + 1;
-  if (at === 0) return { name: "", takesNext: false };
-  const glued = arg.slice(at + 1);
-  return { name: arg[at], value: glued || next, takesNext: glued === "" };
+  return { name: "", takesNext: false };
+}
+
+function readLongPlaceOption(options, arg, next) {
+  const [name, value] = arg.slice(2).split(/=(.*)/s);
+  const takesNext = options.long.includes(name);
+  const isGlued = options.longGlued.includes(name) && value !== undefined;
+  if (!takesNext && !isGlued && !options.switches.includes(name)) return null;
+  if (value !== undefined) return { name, value, takesNext: false };
+  return { name, value: takesNext ? next : undefined, takesNext };
 }
 
 // The pattern-or-path operands of a search and the pattern files it reads; null on a `-` operand,
-// which reads the input by name.
+// which reads the input by name, and on an option that cannot be read for sure.
 function readSearchOperands(options, args) {
   const operands = [];
   const files = [];
@@ -589,6 +629,7 @@ function readSearchOperands(options, args) {
       continue;
     }
     const option = readPlaceOption(options, arg, args[at + 1]);
+    if (!option) return null;
     if (["e", "f", "regexp", "file"].includes(option.name)) givesPattern = true;
     const readsFile = option.name === "f" || option.name === "file";
     if (readsFile && option.value !== undefined) files.push(option.value);
@@ -603,7 +644,7 @@ function pipedFiles(commands, index, folder) {
   const [name = "", ...args] = source.words;
   if (PIPES.includes(source.operator) || name !== "cat" || args.includes("-")) return null;
   const files = args.filter((arg) => !arg.startsWith("-"));
-  return files.length ? files.map((file) => placeOf(folder, file)) : null;
+  return files.length ? placesOf(folder, files) : null;
 }
 
 // What a grep or rg run in `folder` reads: the paths it names, the files piped into it, or the
@@ -613,27 +654,38 @@ function placesRead(commands, index, folder) {
   const options = PLACE_OPTIONS[tool.toLowerCase()];
   const read = options && readSearchOperands(options, args);
   if (!read) return null;
-  const paths = [...read.files, ...(read.givesPattern ? read.operands : read.operands.slice(1))];
-  if (paths.length) return paths.map((path) => placeOf(folder, path));
+  const paths = read.givesPattern ? read.operands : read.operands.slice(1);
+  const searched = searchedPlaces(commands, index, folder, paths);
+  const patternFiles = placesOf(folder, read.files);
+  return searched && patternFiles && [...searched, ...patternFiles];
+}
+
+// The places a search walks, apart from its pattern files: its paths, the files piped into it, or
+// the folder. Only a search whose every option keeps it on its input reads the pipe: `-r` walks
+// the folder.
+function searchedPlaces(commands, index, folder, paths) {
+  if (paths.length) return placesOf(folder, paths);
   if (!PIPES.includes(commands[index].operator)) return [folder];
-  // Only a search whose every option keeps it on its input reads the pipe: `-r` walks the folder.
   return isInputSearch(commands[index].words) ? pipedFiles(commands, index, folder) : [folder];
 }
 
-// The working folder after a command. A `cd` to an absolute path moves it for what follows `&&`,
-// `;` or a line break; one in a pipe or behind `&` runs in a subshell and moves nothing. A
-// relative target can resolve through CDPATH, so it, `cd -`, `pushd`, `popd`, a `cd` before `||`
-// and one after `&&` or `||`, which may be skipped, leave the folder unknown (null).
+// The working folder after a command. A `cd` to an absolute path moves it only for the commands
+// `&&` joins to it, which run only when it worked; one in a pipe or behind `&` runs in a subshell
+// and moves nothing. A `cd` that can fail before `;` or a line break, a relative target, which
+// can resolve through CDPATH, `cd -`, `pushd`, `popd`, and a `cd` after `&&` or `||`, which may
+// be skipped, leave the folder unknown (null).
 function nextFolder(commands, index, folder) {
   const { words, operator } = commands[index];
   if (!["cd", "pushd", "popd"].includes(words[0])) return folder;
   const after = commands[index + 1]?.operator;
   if (PIPES.includes(operator) || PIPES.includes(after) || after === "&") return folder;
-  if (operator === "&&" || operator === "||") return null;
+  if (operator === "&&" || operator === "||" || after !== "&&") return null;
   const target = words[0] === "cd" && words.length === 2 ? placeOf(folder ?? "/", words[1]) : null;
-  const isAbsoluteTarget = target !== null && isAbsolute(words[1].replace(MSYS_DRIVE, "$1:/"));
-  return isAbsoluteTarget && after !== "||" ? target : null;
+  return target !== null && isAbsolute(words[1].replace(MSYS_DRIVE, "$1:/")) ? target : null;
 }
+
+// A `;`, `&`, `||` or line break ends the `&&` chain a `cd` moved the folder for.
+const ENDS_CHAIN = [";", "\n", "&", "||"];
 
 // The places a Bash search reads, as absolute paths; null when the reading cannot name every one,
 // and the search is then judged by the working folder.
@@ -645,7 +697,8 @@ function searchPlaces(command, cwd) {
   const places = [];
   let folder = cwd;
   for (let index = 0; index < commands.length; index++) {
-    const { words } = commands[index];
+    const { words, operator } = commands[index];
+    if (folder !== cwd && ENDS_CHAIN.includes(operator)) folder = null;
     if ((runsSearch(words) || runsWrappedSearch(words)) && !isOutputFilter(commands, index)) {
       const read = folder && placesRead(commands, index, folder);
       if (!read) return null;
