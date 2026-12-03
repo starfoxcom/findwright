@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-03
+
 ### Added
 - A search can look in another of your repos. Add the folder that holds them once with `findwright repos add <folder>`, then pass a repo's folder name as `repo` to `find`, `search`, `symbols` or `outline`. The catalog lists the added folder when it is a repo itself and the repos directly inside it that use FindWright, and only folders you add are searched. Each repo keeps its own index, which the search brings up to date first, and the answer's first line names the repo's folder, since its paths are relative to it. The hit rate scores the file a session opens in that repo after such a search, so a lookup in a sibling repo no longer goes unscored, while `assess` and the notice to run `/findwright:fit` count only the lookups in this repo, since its settings cannot change the others ([#153](https://github.com/starfoxcom/findwright/issues/153)).
 
