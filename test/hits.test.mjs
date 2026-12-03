@@ -110,6 +110,29 @@ test("a file in a catalogued repo is scored by the searches that ran there", () 
   rmSync(other, { recursive: true, force: true });
 });
 
+test("a nested catalogued repo, a null repo and a drive letter's case each score one way", () => {
+  const root = repoFittedAt(new Date());
+  const sub = join(root, "packages", "sub");
+  const recase = (path, change) => change(path[0]) + path.slice(1);
+  const transcript = join(root, "session.jsonl");
+  writeFileSync(transcript, [
+    toolUse("1", "Read", { file_path: recase(join(root, "src", "c.mjs"), (c) => c.toLowerCase()) }),
+    toolUse("2", "mcp__findwright__find", { query: "q", repo: "sub" }),
+    toolResult("2", `In sub at ${sub}; its paths are relative to that folder.\nsrc/a.mjs\n`),
+    toolUse("3", "Read", { file_path: join(sub, "src", "a.mjs") }),
+    toolUse("4", "mcp__findwright__find", { query: "q", repo: null }),
+    toolResult("4", "src/c.mjs\nsrc/b.mjs\n"),
+    toolUse("5", "Read", { file_path: recase(join(root, "src", "c.mjs"), (c) => c.toUpperCase()) }),
+    toolUse("6", "Read", { file_path: join(root, "src", "b.mjs") }),
+  ].join("\n"));
+  const scored = scoredSearches(transcript, root).map(({ hit, wanted, repo }) => ({ hit, wanted, repo }));
+  assert.deepEqual(scored, [
+    { hit: true, wanted: "src/a.mjs", repo: sub },
+    { hit: true, wanted: "src/b.mjs", repo: undefined },
+  ], "the innermost repo holds the file, a null repo is this one, and a re-open in another case is no first open");
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("only lookups in this repo decide whether its sessions fell short", () => {
   const sessions = (fields) => [1, 2, 3].map((n) => short(n, fields));
   assert.equal(fellShort(sessions({}), 90), true, "half the lookups here missed");

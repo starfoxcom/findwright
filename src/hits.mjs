@@ -97,24 +97,30 @@ const REPO_LINE = /^In .+? at (.+); its paths are relative to that folder\.$/;
 // The folder a search ran in: the session's repo, or the catalogued repo its answer names; null
 // for a search of another repo whose answer names none, such as one that failed.
 function searchRoot(search, root) {
-  if (search.input.repo === undefined) return root;
+  // A null `repo` is left out, as the server reads it.
+  if (search.input.repo == null) return root;
   const line = search.result.split("\n").slice(0, 2).find((l) => REPO_LINE.test(l));
   return line ? REPO_LINE.exec(line)[1] : null;
 }
 
 // Where an opened file sits, as `{ root, path, searches }`: in the session's repo or in a
-// repo a search of the run ran in, with the run's searches that ran there. Null when it is in
-// neither.
+// repo a search of the run ran in, the innermost one holding it as git finds a repo, with the
+// run's searches that ran there. Null when it is in neither.
 function placeOfOpen(run, root, input) {
   const roots = new Set([root, ...run.map((search) => searchRoot(search, root)).filter(Boolean)]);
-  for (const place of roots) {
-    const path = relativeTo(place, input);
-    if (!path) continue;
-    const searches = run.filter((search) => searchRoot(search, root) === place);
-    return { root: place, path, searches };
-  }
-  return null;
+  const holding = [...roots].map((place) => ({ place, path: relativeTo(place, input) }))
+    .filter(({ path }) => path);
+  if (!holding.length) return null;
+  const { place, path } = holding.reduce((inner, next) => (next.path.length < inner.path.length ? next : inner));
+  return { root: place, path, searches: run.filter((search) => searchRoot(search, root) === place) };
 }
+
+// The key a first open is known by: the file's absolute path, in one letter case on Windows,
+// whose paths ignore it.
+const openKey = (root, input) => {
+  const file = resolve(root, input);
+  return process.platform === "win32" ? file.toLowerCase() : file;
+};
 
 // The project files an answer names: each line that starts with a path.
 const answered = (text) => new Set(text.split("\n").map((l) => l.trim().split(/\s|:/)[0]).filter((p) => p.includes(".")));
@@ -232,7 +238,7 @@ export function scoredSearches(transcript, root, { helper = false } = {}) {
     const input = call.input[OPEN_TOOLS[call.name]];
     if (typeof input !== "string" || !input) continue;
     // Every open counts, wherever the file is, so a later open of it is never a first one.
-    const file = resolve(root, input);
+    const file = openKey(root, input);
     const isFirstOpen = SCORED_OPENS.has(call.name) && !opened.has(file);
     opened.add(file);
     // An open where none of the run's searches ran leaves the run to the open it was looking for.
