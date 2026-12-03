@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- The hit rate no longer counts a regex `search` as a miss when its answer already showed that the file opened next holds none of its text. A run of regex searches whose answers listed every match and left that file out scores nothing, unless one of its patterns matches the file's path. A run whose answer was cut short or stopped by the time limit, a failed search, and any run with a `find` in it are scored as before. Most such misses were checks for text that was absent, such as a version number or a `{{` placeholder, followed by opening a file for some other reason. Across 124 lookups in eight projects, 30 of the 37 misses were of that kind, so the figure reads 93% (87 of 94) where it read 70%, with every hit still counted. `assess` now gives a regex miss its own cause, `regex`, instead of re-running it through `find` and suggesting a larger answer limit that changes no regex answer ([#220](https://github.com/starfoxcom/findwright/issues/220)).
+
 ## [2.5.1] - 2026-12-02
 
 ### Fixed

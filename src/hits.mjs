@@ -6,12 +6,16 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { find } from "./find.mjs";
+import { linearRegExp } from "./linear.mjs";
 import { fileIncludes, linesOf } from "./lines.mjs";
 import { absoluteOr, claudeConfigDir } from "./paths.mjs";
 import { checkOwnFolder, configChangedAt, UNREADABLE } from "./store.mjs";
 import { estimateSaving, helperTranscripts, mergeGroups, searchGroups } from "./savings.mjs";
 
 const SEARCH_TOOL = /^mcp__findwright__(find|search)$/;
+const REGEX_TOOL = "mcp__findwright__search";
+// The notes a regex search's answer ends with when it did not reach every matching line.
+const CUT_SHORT = /^\((more matches|stopped after)/m;
 const OPEN_TOOLS = { Read: "file_path", Edit: "file_path", Write: "file_path", MultiEdit: "file_path" };
 // A Write makes the file, and no search can name a file before it exists.
 const SCORED_OPENS = new Set(["Read", "Edit", "MultiEdit"]);
@@ -37,12 +41,14 @@ export function newestTranscript(root) {
   return files.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0] ?? null;
 }
 
-// The session's tool calls in order, each with its result text, the time it was made (whole
-// epoch milliseconds, or null when the row has no readable timestamp) and the id of the model
-// response that made it. A helper's transcript holds only side-chain rows, so `helper` keeps them.
+// The session's tool calls in order, each with its result text, whether that result is an error,
+// the time it was made (whole epoch milliseconds, or null when the row has no readable timestamp)
+// and the id of the model response that made it. A helper's transcript holds only side-chain rows,
+// so `helper` keeps them.
 function calls(transcript, { helper = false } = {}) {
   const seq = [];
   const results = new Map();
+  const failed = new Set();
   // Most transcripts never call FindWright; one scan of the bytes skips parsing them.
   if (!fileIncludes(transcript, "mcp__findwright__")) return seq;
   for (const line of linesOf(transcript)) {
@@ -61,10 +67,11 @@ function calls(transcript, { helper = false } = {}) {
       if (part?.type === "tool_result") {
         const c = part.content;
         results.set(part.tool_use_id, Array.isArray(c) ? c.map((x) => x.text ?? "").join("\n") : String(c ?? ""));
+        if (part.is_error) failed.add(part.tool_use_id);
       }
     }
   }
-  return seq.map((c) => ({ ...c, result: results.get(c.id) ?? "" }));
+  return seq.map((c) => ({ ...c, result: results.get(c.id) ?? "", failed: failed.has(c.id) }));
 }
 
 // A path relative to the repo that stays inside it: outside one starts with `..`, or is still
@@ -81,6 +88,30 @@ const answered = (text) => new Set(text.split("\n").map((l) => l.trim().split(/\
 
 const queryOf = (search) => search.input.query ?? (search.input.patterns ?? []).join(" | ");
 
+// A regex search names every file that holds its text, unless its answer says it stopped early or
+// the call failed.
+const isCompleteRegexAnswer = (search) =>
+  search.name === REGEX_TOOL && !search.failed && !CUT_SHORT.test(search.result);
+
+function patternNamesPath(pattern, ignoreCase, path) {
+  const flags = ignoreCase ? "i" : "";
+  try {
+    return (linearRegExp(pattern, flags) ?? new RegExp(pattern, flags)).test(path);
+  } catch {
+    return false;
+  }
+}
+
+// Whether the run was a lookup of `wanted`. A `find` asks where something is, so the next open is
+// what it looked for. A run of complete regex answers that left the file out has shown the file
+// holds none of its text, so the run asked something else unless a pattern names the file's path.
+function lookedFor(run, wanted) {
+  if (!run.every(isCompleteRegexAnswer)) return true;
+  if (run.some((search) => answered(search.result).has(wanted))) return true;
+  return run.some((search) => (search.input.patterns ?? [])
+    .some((pattern) => patternNamesPath(String(pattern), search.input.ignoreCase === true, wanted)));
+}
+
 // One lookup: the run of searches that ended in the first open of `wanted`, scored once by one
 // answer, the last that named the file or else the run's last, so each lookup adds one answer's
 // bytes, as the usage counter's limit of ANSWER_BYTES per lookup expects.
@@ -92,6 +123,7 @@ function scoreRun(run, wanted, open) {
     hit: naming !== undefined,
     bytes: Math.min(ANSWER_BYTES, Buffer.byteLength(scoring.result)),
     query: queryOf(scoring),
+    tool: scoring.name === REGEX_TOOL ? "search" : "find",
     wanted,
     from: run[0].response,
     to: open.response,
@@ -99,12 +131,14 @@ function scoreRun(run, wanted, open) {
 }
 
 /**
- * The session's scored lookups in order: `[{ at, hit, bytes, query, wanted, from, to }]`. A lookup
- * is a run of searches, each within WINDOW calls of the last, scored by the first open of an
- * existing repo file that follows: a hit when any search of the run named it. A file the session
- * already opened or wrote scores nothing. `at` is when the run started (null without a
- * timestamp); `bytes` is the UTF-8 size of the answer that scored it, capped at ANSWER_BYTES;
- * `from` and `to` are the ids of the responses that started the run and opened the file.
+ * The session's scored lookups in order: `[{ at, hit, bytes, query, tool, wanted, from, to }]`. A
+ * lookup is a run of searches, each within WINDOW calls of the last, scored by the first open of
+ * an existing repo file that follows: a hit when any search of the run named it. A file the
+ * session already opened or wrote scores nothing, and neither does a file that a run of complete
+ * regex answers left out and did not look for (`lookedFor`). `at` is when the run started (null without a timestamp);
+ * `bytes` is the UTF-8 size of the answer that scored it, capped at ANSWER_BYTES; `tool` is the
+ * kind of search that answer came from, `find` or `search`; `from` and `to` are the ids of the
+ * responses that started the run and opened the file.
  */
 export function scoredSearches(transcript, root, { helper = false } = {}) {
   const out = [];
@@ -125,18 +159,18 @@ export function scoredSearches(transcript, root, { helper = false } = {}) {
     const isFirstOpen = SCORED_OPENS.has(call.name) && !opened.has(path);
     opened.add(path);
     if (!run.length || !isFirstOpen) continue;
-    out.push(scoreRun(run, path, call));
+    if (lookedFor(run, path)) out.push(scoreRun(run, path, call));
     run = [];
   }
   return out;
 }
 
-// A session's score: `{ scored, hits, misses: [{ query, wanted }] }`.
+// A session's score: `{ scored, hits, misses: [{ query, tool, wanted }] }`.
 function tally(searches) {
   return {
     scored: searches.length,
     hits: searches.filter((s) => s.hit).length,
-    misses: searches.filter((s) => !s.hit).map(({ query, wanted }) => ({ query, wanted })),
+    misses: searches.filter((s) => !s.hit).map(({ query, tool, wanted }) => ({ query, tool, wanted })),
   };
 }
 
@@ -252,11 +286,14 @@ export function recordSession(root, { goal = DEFAULT_GOAL, transcript = newestTr
   };
 }
 
-// Why one wanted file was not in the answer.
+// Why one wanted file was not in the answer. A regex answer is exact, so `find`'s ranking and the
+// file's symbols cannot explain a regex miss: it gets the reason `regex`, which no config change
+// addresses.
 function diagnose(db, miss, model) {
   const file = db.prepare("SELECT kind, symbols FROM files WHERE path = ?").get(miss.wanted);
   if (!file) return { reason: "not-indexed", path: miss.wanted };
   if (file.kind === UNREADABLE) return { reason: "binary", path: miss.wanted };
+  if (miss.tool === "search") return { reason: "regex", path: miss.wanted };
   const rank = find(db, { query: miss.query, limit: 200, model }).findIndex((f) => f.path === miss.wanted);
   if (rank >= 0) return { reason: "ranked-low", path: miss.wanted, rank: rank + 1 };
   if (file.symbols === 0) return { reason: "no-symbols", path: miss.wanted, kind: file.kind };
@@ -286,5 +323,5 @@ export function assess(db, root, model = null) {
     const ranks = low.map((c) => c.rank).sort((a, b) => a - b);
     suggestions.push({ change: "limit", value: Math.min(30, ranks[Math.floor(ranks.length * 0.8)]), why: "the wanted file was found but listed past the answer's end" });
   }
-  return { misses: causes.length, byCause: Object.fromEntries(["not-indexed", "no-symbols", "ranked-low", "no-shared-words", "binary"].map((r) => [r, count(r).length])), suggestions };
+  return { misses: causes.length, byCause: Object.fromEntries(["not-indexed", "no-symbols", "ranked-low", "no-shared-words", "binary", "regex"].map((r) => [r, count(r).length])), suggestions };
 }
