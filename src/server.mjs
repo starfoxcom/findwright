@@ -186,7 +186,7 @@ const otherIndexes = new Map();
 
 function catalogIndex(name) {
   const { root: repoRoot, name: repoName } = repoNamed(name);
-  if (root && realpathSync.native(repoRoot) === realpathSync.native(root)) return ownIndex();
+  if (root && realpathSync.native(repoRoot) === realpathSync.native(root)) return { ...ownIndex(), name: repoName };
   if (process.env.FINDWRIGHT_DB) {
     throw new Error("`repo` needs each repo's own index, and FINDWRIGHT_DB names one file for all.");
   }

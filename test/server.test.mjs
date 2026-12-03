@@ -147,14 +147,19 @@ test("a search names another repo from the catalog and answers from that repo's 
   const input = [{ patterns: ["needle"], repo: "there" }, { patterns: ["needle"], repo: "bare" }]
     .map((args, i) => JSON.stringify({ jsonrpc: "2.0", id: i + 1, method: "tools/call",
       params: { name: "search", arguments: args } })).join("\n") + "\n";
-  const run = spawnSync(process.execPath, [server],
-    { input, encoding: "utf8", timeout: 30_000, env: { ...env, FINDWRIGHT_HOME: home, FINDWRIGHT_ROOT: here } });
+  const serverEnv = { ...env, FINDWRIGHT_HOME: home, FINDWRIGHT_ROOT: here };
+  const run = spawnSync(process.execPath, [server], { input, encoding: "utf8", timeout: 30_000, env: serverEnv });
   const [found, refused] = run.stdout.trim().split("\n").map((line) => JSON.parse(line).result);
   assert.match(found.content[0].text, /^In there at .*there; its paths are relative to that folder\.$/);
   assert.match(found.content[1].text, /^notes\.txt\n {2}1: the needle is here/);
   assert.equal(refused.isError, true, "a repo without FindWright is not in the catalog");
   assert.match(refused.content[0].text, /No catalogued repo named bare; the repos are here, there\./);
   assert.equal(existsSync(join(here, ".findwright", "index.db")), false, "the session's own index stays unopened");
+  const ownInput = `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "search", arguments: { patterns: ["needle"], repo: "here" } } })}\n`;
+  const own = spawnSync(process.execPath, [server],
+    { input: ownInput, encoding: "utf8", timeout: 30_000, env: serverEnv });
+  assert.match(JSON.parse(own.stdout).result.content[0].text, /^In here at /, "naming its own repo still says where");
 });
 
 test("a server whose helper was replaced under it says so in every answer", async () => {
