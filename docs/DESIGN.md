@@ -18,7 +18,7 @@ The code-research tool Bindwright installed before FindWright parses a fixed lis
   - `include`: git-ignored files the work reads (generated typings).
   - `exclude`: files to leave out.
   - `rules`: regexes whose `name` group names a symbol of a project kind (i18n text keys, template placeholders, toggles, SQL tables, environment variables). A rule can also say where its block ends (a brace, a JSON value, indentation, the next heading, or a closing pattern), nest its symbols into paths, share lines with other rules in a group, and match only inside or outside regions such as front matter and code fences, with their range and path.
-- **The adapting loop.** At project setup the session runs `coverage`, reads which file types and files yield no symbol, and adds rules until every file it cares about has structure. At each session's close, `findwright hits` scores its searches against the files the session opened next, and when three sessions in a row fall short of the goal, `findwright assess` names the causes and the config changes that fix them.
+- **The adapting loop.** At project setup the session runs `coverage`, reads which file types and files yield no symbol, and adds rules until every file it cares about has structure. At each session's close, `findwright hits` scores its searches against the files the session opened next for the first time, and when three sessions in a row fall short of the goal, `findwright assess` names the causes and the config changes that fix them.
 
 ## Tools (MCP, stdio)
 
