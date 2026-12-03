@@ -84,6 +84,28 @@ test("a file opened outside the repo is skipped and the next one inside is score
   rmSync(root, { recursive: true, force: true });
 });
 
+test("a file in a catalogued repo is scored by the searches that ran there", () => {
+  const root = repoFittedAt(new Date());
+  const other = mkdtempSync(join(tmpdir(), "findwright-other-"));
+  const transcript = join(root, "session.jsonl");
+  writeFileSync(transcript, [
+    toolUse("1", "mcp__findwright__find", { query: "q", repo: "other" }),
+    toolResult("1", `In other at ${other}; its paths are relative to that folder.\nsrc/a.mjs\n`),
+    toolUse("2", "Read", { file_path: join(other, "src", "a.mjs") }),
+    toolUse("3", "mcp__findwright__find", { query: "q" }),
+    toolResult("3", "src/a.mjs\n"),
+    toolUse("4", "Read", { file_path: join(other, "src", "b.mjs") }),
+    toolUse("5", "Read", { file_path: join(root, "src", "a.mjs") }),
+  ].join("\n"));
+  const scored = scoredSearches(transcript, root).map(({ hit, wanted, repo }) => ({ hit, wanted, repo }));
+  assert.deepEqual(scored, [
+    { hit: true, wanted: "src/a.mjs", repo: other },
+    { hit: true, wanted: "src/a.mjs", repo: undefined },
+  ], "an open there after a search here is skipped, and the same path here is its own first open");
+  rmSync(root, { recursive: true, force: true });
+  rmSync(other, { recursive: true, force: true });
+});
+
 // The session's scored searches as `[{ hit, wanted }]`, from calls written as
 // [id, tool, input, result, failed].
 function scoredOf(root, steps) {

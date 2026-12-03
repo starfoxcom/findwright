@@ -91,6 +91,31 @@ const relativeTo = (root, path) => {
   return isInsideRepo(rel) ? rel : null;
 };
 
+// The line a search's answer opens with when it ran in a catalogued repo, naming that repo's folder.
+const REPO_LINE = /^In .+? at (.+); its paths are relative to that folder\.$/;
+
+// The folder a search ran in: the session's repo, or the catalogued repo its answer names; null
+// for a search of another repo whose answer names none, such as one that failed.
+function searchRoot(search, root) {
+  if (search.input.repo === undefined) return root;
+  const line = search.result.split("\n").slice(0, 2).find((l) => REPO_LINE.test(l));
+  return line ? REPO_LINE.exec(line)[1] : null;
+}
+
+// Where an opened file sits, as `{ root, path, file, searches }`: in the session's repo or in a
+// repo a search of the run ran in, with the run's searches that ran there. Null when it is in
+// neither.
+function placeOfOpen(run, root, input) {
+  const roots = new Set([root, ...run.map((search) => searchRoot(search, root)).filter(Boolean)]);
+  for (const place of roots) {
+    const path = relativeTo(place, input);
+    if (!path) continue;
+    const searches = run.filter((search) => searchRoot(search, root) === place);
+    return { root: place, path, file: resolve(place, path), searches };
+  }
+  return null;
+}
+
 // The project files an answer names: each line that starts with a path.
 const answered = (text) => new Set(text.split("\n").map((l) => l.trim().split(/\s|:/)[0]).filter((p) => p.includes(".")));
 
@@ -182,7 +207,9 @@ function scoreRun(run, wanted, open) {
 /**
  * The session's scored lookups in order: `[{ at, hit, bytes, query, tool, wanted, from, to }]`. A
  * lookup is a run of searches, each within WINDOW calls of the last, scored by the first open of
- * an existing repo file that follows: a hit when any search of the run named it. A file the
+ * an existing repo file that follows: a hit when any search of the run named it. A file in a
+ * catalogued repo that a search of the run ran in is scored by those searches, and its lookup
+ * carries `repo`, that repo's folder. A file the
  * session already opened or wrote scores nothing, and neither does a file that a run of complete
  * regex answers left out and was not looking for (`lookedFor`). `at` is when the run
  * started (null without a timestamp); `bytes` is the UTF-8 size of the answer that scored it,
@@ -203,23 +230,28 @@ export function scoredSearches(transcript, root, { helper = false } = {}) {
       continue;
     }
     const key = OPEN_TOOLS[call.name];
-    const path = key && relativeTo(root, call.input[key] ?? "");
-    if (!path) continue;
-    const isFirstOpen = SCORED_OPENS.has(call.name) && !opened.has(path);
-    opened.add(path);
+    const place = key && placeOfOpen(run, root, call.input[key] ?? "");
+    if (!place) continue;
+    const isFirstOpen = SCORED_OPENS.has(call.name) && !opened.has(place.file);
+    opened.add(place.file);
     if (!run.length || !isFirstOpen) continue;
-    if (lookedFor(run, path, call)) out.push(scoreRun(run, path, call));
+    if (place.searches.length && lookedFor(place.searches, place.path, call)) {
+      const lookup = scoreRun(place.searches, place.path, call);
+      out.push(place.root === root ? lookup : { ...lookup, repo: place.root });
+    }
     run = [];
   }
   return out;
 }
 
-// A session's score: `{ scored, hits, misses: [{ query, tool, wanted }] }`.
+// A session's score: `{ scored, hits, misses: [{ query, tool, wanted, repo? }] }`, `repo` naming
+// the catalogued repo's folder a miss's file is in when it is not the session's.
 function tally(searches) {
   return {
     scored: searches.length,
     hits: searches.filter((s) => s.hit).length,
-    misses: searches.filter((s) => !s.hit).map(({ query, tool, wanted }) => ({ query, tool, wanted })),
+    misses: searches.filter((s) => !s.hit)
+      .map(({ query, tool, wanted, repo }) => ({ query, tool, wanted, ...(repo && { repo }) })),
   };
 }
 
@@ -354,10 +386,12 @@ const extensionOf = (path) => (path.match(/\.[^./]+$/)?.[0] ?? path.replace(/^.*
 /**
  * The misses of the recorded sessions, sorted by cause, with the config changes
  * that would address them. Nothing is changed: the person decides. A miss recorded for a file
- * outside the repo is left out, since the repo's index can never hold it.
+ * outside the repo, a catalogued repo's included, is left out, since this repo's index can never
+ * hold it.
  */
 export function assess(db, root, model = null) {
-  const misses = history(root).flatMap((h) => h.misses).filter((m) => isInsideRepo(String(m.wanted ?? "")));
+  const misses = history(root).flatMap((h) => h.misses)
+    .filter((m) => m.repo === undefined && isInsideRepo(String(m.wanted ?? "")));
   const causes = misses.map((m) => ({ ...m, ...diagnose(db, m, model) }));
   const count = (reason) => causes.filter((c) => c.reason === reason);
   const suggestions = [];
