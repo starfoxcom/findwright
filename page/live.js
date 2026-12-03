@@ -134,8 +134,8 @@ function show(total) {
     + `whose ${plural(total.projects, "owner", "owners")} turned on the anonymous counts. `
     + "An anonymous counter cannot prove a count is real, so read these as a signal.";
   stats.querySelector('[data-label="searches"]').textContent = plural(total.searches,
-    "search counted, followed by opening a project file",
-    "searches counted, each one followed by opening a project file");
+    "search counted, followed by opening a file for the first time",
+    "searches counted, each followed by opening a file for the first time");
   stats.querySelector('[data-label="sessions"]').textContent =
     plural(total.sessions, "session that searched", "sessions that searched");
   const rows = labelled(total.rows);
