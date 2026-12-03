@@ -23,7 +23,7 @@ The code-research tool Bindwright installed before FindWright parses a fixed lis
 ## Tools (MCP, stdio)
 
 - `find`: a plain-English question, a name, or both. Ranks every file by rare-word matches in names, paths and text, plus meaning from a static code embedding model (a 32 MB download, no inference runtime), and returns the best files first.
-- `search`: regexes (several at once, OR or `all`), globs, context lines, case flag, limit. Output reads like `grep -n`, grouped by file, and each hit names its enclosing symbol.
+- `search`: regexes (several at once, OR or `all`), globs, context lines, case flag, limit. Output reads like `grep -n`, grouped by file, and each hit names its enclosing symbol. A pattern also matches file paths, as a bare term does in GitHub code search, so a file's name finds the file: those files come first, and one whose path alone matches is listed with a note instead of lines.
 - `symbols`: by name (regex or substring), kind and glob; exact names first.
 - `outline`: one file's symbols with line ranges.
 - `coverage`: files per type and the files with no symbol.
