@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-03
+
 ### Added
 - A `search` pattern also matches file paths, the way a bare term does in GitHub code search, so searching for a file's name finds the file. Before, `hamlet-water` matched only the build script that mentions `hamlet-water.js`, not `web/src/hamlet-water.js` itself. Files whose path a pattern matches come first in the answer, and one whose path alone matches is listed with the note "(the path matches; no line does)" and counts as one hit toward the limit. Globs still decide which files are searched, and with `all` a pattern may match in a line or in the path ([#220](https://github.com/starfoxcom/findwright/issues/220)).
 
