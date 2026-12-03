@@ -1,8 +1,8 @@
 {
-  "version": "2.6.0",
+  "version": "2.7.0",
   "node": {
-    "file": "findwright-2.6.0.tgz",
-    "url": "https://github.com/starfoxcom/findwright/releases/download/v2.6.0/findwright-2.6.0.tgz",
-    "sha256": "2a94f154c4cf4c3561b8277ebb5b7bf9269a841dc6a94df3f4c762dd4474bf98"
+    "file": "findwright-2.7.0.tgz",
+    "url": "https://github.com/starfoxcom/findwright/releases/download/v2.7.0/findwright-2.7.0.tgz",
+    "sha256": "8931f054e002886ea32c26b1d6bb9d556bdbfcc3432d4bb748cc1d3c1d7d9ed2"
   }
 }
