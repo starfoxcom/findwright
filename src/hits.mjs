@@ -81,14 +81,17 @@ const answered = (text) => new Set(text.split("\n").map((l) => l.trim().split(/\
 
 const queryOf = (search) => search.input.query ?? (search.input.patterns ?? []).join(" | ");
 
-// One lookup: the run of searches that ended in the first open of `wanted`, scored once.
+// One lookup: the run of searches that ended in the first open of `wanted`, scored once by one
+// answer, the last that named the file or else the run's last, so each lookup adds one answer's
+// bytes, as the usage counter's limit of ANSWER_BYTES per lookup expects.
 function scoreRun(run, wanted, open) {
   const naming = run.findLast((search) => answered(search.result).has(wanted));
+  const scoring = naming ?? run.at(-1);
   return {
     at: run[0].at,
     hit: naming !== undefined,
-    bytes: run.reduce((sum, search) => sum + Math.min(ANSWER_BYTES, Buffer.byteLength(search.result)), 0),
-    query: queryOf(naming ?? run.at(-1)),
+    bytes: Math.min(ANSWER_BYTES, Buffer.byteLength(scoring.result)),
+    query: queryOf(scoring),
     wanted,
     from: run[0].response,
     to: open.response,
@@ -100,8 +103,8 @@ function scoreRun(run, wanted, open) {
  * is a run of searches, each within WINDOW calls of the last, scored by the first open of an
  * existing repo file that follows: a hit when any search of the run named it. A file the session
  * already opened or wrote scores nothing. `at` is when the run started (null without a
- * timestamp); `bytes` sums its answers' UTF-8 sizes, each capped at ANSWER_BYTES; `from` and `to`
- * are the ids of the responses that started the run and opened the file.
+ * timestamp); `bytes` is the UTF-8 size of the answer that scored it, capped at ANSWER_BYTES;
+ * `from` and `to` are the ids of the responses that started the run and opened the file.
  */
 export function scoredSearches(transcript, root, { helper = false } = {}) {
   const out = [];

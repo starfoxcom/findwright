@@ -7,6 +7,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { failureToReport, LEFT_OUT, send, setProject, setShare, status } from "../src/counts.mjs";
+import { checkSend } from "../counter/src/rules.js";
 
 const HOUR = 60 * 60 * 1000;
 const NOW = Date.now();
@@ -217,6 +218,26 @@ test("a damaged counts.json reads as empty state", async () => {
   writeFileSync(stateFile(), "{ not json");
   assert.deepEqual(status(ctx.repo), { share: false, asked: false, kind: null });
   assert.equal((await send(ctx.repo, { now: NOW })).reason, "sharing is off");
+});
+
+test("a run of searches with large answers sends one answer's bytes, which the counter accepts", async () => {
+  const at = new Date(NOW - 2 * HOUR).toISOString();
+  const big = (name) => `${name}\n${"x".repeat(40000)}`;
+  const rows = [["s0", big("src/b.mjs")], ["s1", big("src/a.mjs")]].flatMap(([id, answer]) => [
+    { type: "assistant", timestamp: at,
+      message: { content: [{ type: "tool_use", id, name: "mcp__findwright__find", input: { query: "where" } }] } },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: answer }] } },
+  ]);
+  const read = { type: "tool_use", id: "r0", name: "Read", input: { file_path: join(ctx.repo, "src/a.mjs") } };
+  rows.push({ type: "assistant", timestamp: at, message: { content: [read] } });
+  writeFileSync(join(ctx.transcripts, "run.jsonl"), rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+  setShare(true);
+  setProject(ctx.repo, "game");
+  await send(ctx.repo, { now: NOW });
+  const { searches, hits, bytes } = received[0];
+  assert.deepEqual({ searches, hits, bytes },
+    { searches: 1, hits: 1, bytes: Buffer.byteLength(big("src/a.mjs")) });
+  assert.equal(checkSend(received[0]).ok, true, "the counter accepts the send");
 });
 
 test("bytes count at most 65536 per answer", async () => {
