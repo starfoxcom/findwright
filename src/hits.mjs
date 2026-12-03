@@ -5,19 +5,22 @@
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { find } from "./find.mjs";
 import { fileIncludes, linesOf } from "./lines.mjs";
 import { absoluteOr, claudeConfigDir } from "./paths.mjs";
 import { searchBudget, sessionPattern } from "./query.mjs";
-import { maskSecrets } from "./secrets.mjs";
-import { checkOwnFolder, configChangedAt, globFilter, indexPath, UNREADABLE } from "./store.mjs";
+import { checkOwnFolder, configChangedAt, globFilter, UNREADABLE } from "./store.mjs";
 import { estimateSaving, helperTranscripts, mergeGroups, searchGroups } from "./savings.mjs";
 
 const SEARCH_TOOL = /^mcp__findwright__(find|search)$/;
 const REGEX_TOOL = "mcp__findwright__search";
-// The notes a regex search's answer ends with when it did not reach every matching line.
-const CUT_SHORT = /^\((more matches|stopped after)/m;
+// The last line of an answer `search` wrote in full: "No matches." or an indented hit, context or
+// note line. A cut-short note, or a result the harness replaced or shortened, ends otherwise.
+const COMPLETE_ANSWER_END = /^(No matches\.| {2}\S.*)$/;
+// The most lines a Read returns when it is given no limit.
+const READ_LINES = 2000;
+// One line of a Read's result: its line number, a tab or an arrow, then the line's text.
+const READ_LINE = /^\s*(\d+)[\t→](.*)$/;
 const OPEN_TOOLS = { Read: "file_path", Edit: "file_path", Write: "file_path", MultiEdit: "file_path" };
 // A Write makes the file, and no search can name a file before it exists.
 const SCORED_OPENS = new Set(["Read", "Edit", "MultiEdit"]);
@@ -93,69 +96,69 @@ const answered = (text) => new Set(text.split("\n").map((l) => l.trim().split(/\
 
 const queryOf = (search) => search.input.query ?? (search.input.patterns ?? []).join(" | ");
 
-// A regex search names every file it read that holds its text, unless no answer was recorded, the
-// call failed or the answer says it stopped early.
-const isCompleteRegexAnswer = (search) =>
-  search.name === REGEX_TOOL && search.answered && !search.failed && !CUT_SHORT.test(search.result);
+// A regex answer that names every file holding its text: a recorded, successful one that ends the
+// way `search` ends an answer it wrote in full.
+const isCompleteRegexAnswer = (search) => search.name === REGEX_TOOL && search.answered && !search.failed
+  && COMPLETE_ANSWER_END.test(search.result.trimEnd().split("\n").at(-1));
 
 const listOf = (value) => (Array.isArray(value) ? value.map(String) : []);
 
 // Whether a search's globs let it read `path`.
 const covers = (search, path) => globFilter(listOf(search.input.globs))(path);
 
-// How long the patterns of one lookup may take on the opened file's path.
-const PATH_MATCH_MS = 200;
+/**
+ * The file's lines as the session's open showed them, or null unless the open is a Read of the
+ * whole file: no offset or limit, a result numbered from line 1, and fewer lines than a Read
+ * returns at most, since a file that long may go on past them. Text after the numbered lines,
+ * such as a note the harness appends, is not the file's.
+ */
+function wholeFileLines(open) {
+  if (open.name !== "Read" || open.failed || open.input.offset !== undefined || open.input.limit !== undefined) {
+    return null;
+  }
+  const lines = [];
+  for (const line of open.result.split(/\r?\n/)) {
+    const numbered = READ_LINE.exec(line);
+    if (!numbered || Number(numbered[1]) !== lines.length + 1) break;
+    lines.push(numbered[2]);
+  }
+  return lines.length > 0 && lines.length < READ_LINES ? lines : null;
+}
 
-// Whether a pattern of the search may match `path`, run the way `search` runs it: on the linear
-// engine where it can, otherwise under a deadline, so a transcript's pattern cannot stall the
-// close. A pattern that fails or runs out of time might match, so it counts as matching.
-function mayNamePath(search, path) {
-  const budget = searchBudget(PATH_MATCH_MS);
+// How long the patterns of one search may take on the opened file's path and lines.
+const MATCH_MS = 200;
+
+// Whether a pattern of the search may match one of `lines`, run the way `search` runs it: on the
+// linear engine where it can, otherwise under a deadline, so a transcript's pattern cannot stall
+// the close. A pattern that fails or runs out of time might match, so it counts as matching.
+function mayMatch(search, lines) {
+  const budget = searchBudget(MATCH_MS);
   return listOf(search.input.patterns).some((pattern) => {
     try {
-      return sessionPattern(pattern, search.input.ignoreCase === true).matchLines([path], budget).length > 0;
+      return sessionPattern(pattern, search.input.ignoreCase === true).matchLines(lines, budget).length > 0;
     } catch {
       return true;
     }
   });
 }
 
-/**
- * Whether the index of `root` holds the full text of a file, as a function of its repo path, with
- * `close` to release the index. The index opens read-only on the first question. A file it does
- * not hold, a file holding a secret the index stores masked, and any index or file that cannot be
- * read answer false.
- */
-function fullTextReader(root) {
-  let db;
-  const holdsFullText = (path) => {
-    try {
-      db ??= new DatabaseSync(indexPath(root), { readOnly: true });
-      if (!db.prepare("SELECT 1 FROM body WHERE path = ?").get(path)) return false;
-      const text = readFileSync(join(root, path), "utf8");
-      return maskSecrets(text) === text;
-    } catch {
-      return false;
-    }
-  };
-  return { holdsFullText, close: () => db?.close() };
-}
-
-// Whether one search shows it was not looking for `wanted`. A complete regex answer does when its
-// globs leave the file out, since the session chose to look elsewhere, or when it read the file in
-// full and left it out, which shows the file holds none of its text, unless a pattern names the
-// file's path. A file the index does not hold in full was never read, so it shows nothing.
-function rulesOut(search, wanted, holdsFullText) {
+// Whether one search shows it was not looking for `wanted`, judged only by what the session saw at
+// the time. A complete regex answer does when its globs left the file out, since the session chose
+// to look elsewhere, or when the session's read of the whole file right after shows no line and no
+// path a pattern matches, so the file holds none of the text. Anything else shows nothing.
+function rulesOut(search, wanted, fileLines) {
   if (!isCompleteRegexAnswer(search)) return false;
   if (!covers(search, wanted)) return true;
-  return !mayNamePath(search, wanted) && holdsFullText(wanted);
+  return fileLines !== null && !mayMatch(search, [wanted]) && !mayMatch(search, fileLines);
 }
 
-// Whether the run was a lookup of `wanted`: a `find` asks where something is, so the next open is
-// what it looked for, and so does any run that named the file or that not every search rules out.
-function lookedFor(run, wanted, holdsFullText) {
+// Whether the run was a lookup of the file `open` opened: a `find` asks where something is, so the
+// next open is what it looked for, and so does any run that named the file or that not every
+// search rules out.
+function lookedFor(run, wanted, open) {
   if (run.some((search) => answered(search.result).has(wanted))) return true;
-  return !run.every((search) => rulesOut(search, wanted, holdsFullText));
+  const fileLines = wholeFileLines(open);
+  return !run.every((search) => rulesOut(search, wanted, fileLines));
 }
 
 // One lookup: the run of searches that ended in the first open of `wanted`, scored once by one
@@ -181,26 +184,17 @@ function scoreRun(run, wanted, open) {
  * lookup is a run of searches, each within WINDOW calls of the last, scored by the first open of
  * an existing repo file that follows: a hit when any search of the run named it. A file the
  * session already opened or wrote scores nothing, and neither does a file that a run of complete
- * regex answers read in full, left out and did not look for (`lookedFor`). `at` is when the run
+ * regex answers left out and was not looking for (`lookedFor`). `at` is when the run
  * started (null without a timestamp); `bytes` is the UTF-8 size of the answer that scored it,
  * capped at ANSWER_BYTES; `tool` is the kind of search that answer came from, `find` or `search`;
  * `from` and `to` are the ids of the responses that started the run and opened the file.
  */
 export function scoredSearches(transcript, root, { helper = false } = {}) {
-  const index = fullTextReader(root);
-  try {
-    return scoreCalls(calls(transcript, { helper }), root, index.holdsFullText);
-  } finally {
-    index.close();
-  }
-}
-
-function scoreCalls(sessionCalls, root, holdsFullText) {
   const out = [];
   const opened = new Set();
   let run = [];
   let callsSinceSearch = 0;
-  for (const call of sessionCalls) {
+  for (const call of calls(transcript, { helper })) {
     // Every call, a search included, past WINDOW calls after the run's last search ends the run.
     if (run.length && ++callsSinceSearch > WINDOW) run = [];
     if (SEARCH_TOOL.test(call.name)) {
@@ -214,7 +208,7 @@ function scoreCalls(sessionCalls, root, holdsFullText) {
     const isFirstOpen = SCORED_OPENS.has(call.name) && !opened.has(path);
     opened.add(path);
     if (!run.length || !isFirstOpen) continue;
-    if (lookedFor(run, path, holdsFullText)) out.push(scoreRun(run, path, call));
+    if (lookedFor(run, path, call)) out.push(scoreRun(run, path, call));
     run = [];
   }
   return out;

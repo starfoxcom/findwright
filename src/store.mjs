@@ -290,11 +290,8 @@ export function checkOwnFolder(root) {
   if (committed.length) refuse(`${committed[0]}, which the repo commits`);
 }
 
-/** Where `root`'s index lives; FINDWRIGHT_DB names another file, for tests. */
-export const indexPath = (root) => process.env.FINDWRIGHT_DB ?? join(root, ".findwright", "index.db");
-
 export function openIndex(root) {
-  const file = indexPath(root);
+  const file = process.env.FINDWRIGHT_DB ?? join(root, ".findwright", "index.db");
   if (!process.env.FINDWRIGHT_DB) checkOwnFolder(root);
   mkdirSync(dirname(file), { recursive: true });
   // Everything in .findwright/ is this computer's except config.json, the project's settings.

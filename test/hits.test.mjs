@@ -145,58 +145,55 @@ test("back-to-back searches score once, a hit when any of them named the file", 
   rmSync(root, { recursive: true, force: true });
 });
 
-test("a run of complete regex answers scores a file it named, could not read, or names by path", () => {
+test("a run of complete regex answers scores a file it named, or one the session did not see lack the text", () => {
   const root = repoFittedAt(new Date());
-  writeFileSync(join(root, "a.mjs"), "export const a = 1;\n");
-  writeFileSync(join(root, "key.mjs"), "const id = \"AKIAABCDEFGHIJKLMNOP\";\n");
-  writeFileSync(join(root, "mask.mjs"), "export const MASK = \"[masked]\";\n");
-  const longName = `${"a".repeat(32)}.mjs`;
-  writeFileSync(join(root, longName), "export const b = 2;\n");
-  execFileSync("git", ["add", "."], { cwd: root });
-  const db = openIndex(root);
-  refresh(db, root);
-  db.close();
-  const read = (id, name = "a.mjs") => [id, "Read", { file_path: join(root, name) }];
+  const shown = (text) => text.split("\n").map((line, i) => `${i + 1}\t${line}`).join("\n");
+  const read = (id, { name = "a.mjs", text = "export const a = 1;", input = {} } = {}) =>
+    [id, "Read", { file_path: join(root, name), ...input }, shown(text)];
   const search = (id, input, answer, failed = false) => [id, "mcp__findwright__search", input, answer, failed];
   const miss = [{ hit: false, wanted: "a.mjs" }];
+  const longName = `${"a".repeat(32)}.mjs`;
   const cases = [
-    ["a file the index does not hold is scored",
-      [search("1", { patterns: ["x"] }, "No matches."), read("2", "loose.mjs")], [{ hit: false, wanted: "loose.mjs" }]],
-    ["a file indexed with a secret masked is scored",
-      [search("1", { patterns: ["x"] }, "No matches."), read("2", "key.mjs")], [{ hit: false, wanted: "key.mjs" }]],
-    ["a file that only mentions the mask text is read in full",
-      [search("1", { patterns: ["x"] }, "No matches."), read("2", "mask.mjs")], []],
-    ["a file the search's globs leave out is not scored",
-      [search("1", { patterns: ["x"], globs: ["src/**"] }, "No matches."), read("2")], []],
-    ["a file the index does not hold, left out by the globs, is not scored",
-      [search("1", { patterns: ["x"], globs: ["src/**"] }, "No matches."), read("2", "loose.mjs")], []],
-    ["a search with no recorded answer is scored",
-      [["1", "mcp__findwright__search", { patterns: ["x"] }], read("2")], miss],
-    ["a pattern that runs out of time on the path counts as naming it",
-      [search("1", { patterns: ["^(a+)+$"], ignoreCase: true }, "No matches."), read("2", longName)],
-      [{ hit: false, wanted: longName }]],
-    ["an ignore-case pattern not naming the path is not scored",
-      [search("1", { patterns: ["zzz"], ignoreCase: true }, "No matches."), read("2")], []],
     ["a complete answer of other files is not scored",
-      [search("1", { patterns: ["x"] }, "b.mjs\n  3: x"), read("2")], []],
-    ["no matches is not scored", [search("1", { patterns: ["x"] }, "No matches."), read("2")], []],
+      [search("1", { patterns: ["q"] }, "b.mjs\n  3: q"), read("2")], []],
+    ["no matches is not scored", [search("1", { patterns: ["q"] }, "No matches."), read("2")], []],
+    ["a note the harness appends after the file's lines is not the file's",
+      [search("1", { patterns: ["q"] }, "No matches."),
+        ["2", "Read", { file_path: join(root, "a.mjs") }, `${shown("export const a = 1;")}\n\nnote: q`]], []],
     ["a complete answer naming the file is a hit",
-      [search("1", { patterns: ["x"] }, "a.mjs\n  3: x"), read("2")], [{ hit: true, wanted: "a.mjs" }]],
+      [search("1", { patterns: ["q"] }, "a.mjs\n  3: q"), read("2")], [{ hit: true, wanted: "a.mjs" }]],
+    ["a file whose lines the session saw hold the text is scored",
+      [search("1", { patterns: ["q"] }, "No matches."), read("2", { text: "const q = 1;" })], miss],
     ["a pattern naming the path scores the file",
       [search("1", { patterns: ["y", "a\\.mjs"] }, "b.mjs\n  3: a.mjs"), read("2")], miss],
     ["an ignore-case pattern naming the path scores the file",
       [search("1", { patterns: ["A\\.MJS"], ignoreCase: true }, "No matches."), read("2")], miss],
-    ["a case-sensitive pattern differing in case does not",
-      [search("1", { patterns: ["A\\.MJS"] }, "No matches."), read("2")], []],
+    ["an ignore-case pattern naming neither is not scored",
+      [search("1", { patterns: ["zzz"], ignoreCase: true }, "No matches."), read("2")], []],
+    ["a file the search's globs leave out is not scored",
+      [search("1", { patterns: ["q"], globs: ["src/**"] }, "No matches."), read("2", { text: "q" })], []],
+    ["a read of part of the file is scored",
+      [search("1", { patterns: ["q"] }, "No matches."), read("2", { input: { offset: 10 } })], miss],
+    ["a read as long as a Read returns at most is scored",
+      [search("1", { patterns: ["q"] }, "No matches."), read("2", { text: "y\n".repeat(1999) + "y" })], miss],
+    ["an edit as the first open is scored", [search("1", { patterns: ["q"] }, "No matches."),
+      ["2", "Edit", { file_path: join(root, "a.mjs") }, "The file was updated."]], miss],
     ["an answer cut short is scored",
-      [search("1", { patterns: ["x"] }, "b.mjs\n  3: x\n(more matches; narrow the search)"), read("2")], miss],
+      [search("1", { patterns: ["q"] }, "b.mjs\n  3: q\n(more matches; narrow the search)"), read("2")], miss],
     ["an answer stopped by the time limit is scored",
-      [search("1", { patterns: ["x"] }, "(stopped after 2 s: this pattern is slow)"), read("2")], miss],
+      [search("1", { patterns: ["q"] }, "(stopped after 2 s: this pattern is slow)"), read("2")], miss],
+    ["an answer in another shape is scored",
+      [search("1", { patterns: ["q"] }, "Output too large; saved to a file."), read("2")], miss],
     ["a failed search is scored",
-      [search("1", { patterns: ["x"] }, "Invalid regular expression", true), read("2")], miss],
+      [search("1", { patterns: ["q"] }, "Invalid regular expression", true), read("2")], miss],
+    ["a search with no recorded answer is scored",
+      [["1", "mcp__findwright__search", { patterns: ["q"] }], read("2")], miss],
+    ["a pattern that runs out of time counts as matching",
+      [search("1", { patterns: ["^(a+)+$"], ignoreCase: true }, "No matches."), read("2", { name: longName })],
+      [{ hit: false, wanted: longName }]],
     ["a run with a find is scored", [
       ["1", "mcp__findwright__find", { query: "x" }, "b.mjs\n"],
-      search("2", { patterns: ["x"] }, "No matches."), read("3")], miss],
+      search("2", { patterns: ["q"] }, "No matches."), read("3")], miss],
   ];
   for (const [name, steps, expected] of cases) assert.deepEqual(scoredOf(root, steps), expected, name);
   rmSync(root, { recursive: true, force: true });
