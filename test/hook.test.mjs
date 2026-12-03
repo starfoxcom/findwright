@@ -15,8 +15,8 @@ writeFileSync(join(indexed, ".findwright", "index.db"), "");
 mkdirSync(plain, { recursive: true });
 after(() => rmSync(root, { recursive: true, force: true }));
 
-function run(stdin) {
-  const result = spawnSync(process.execPath, [HOOK], { input: stdin, encoding: "utf8" });
+function run(stdin, env = process.env) {
+  const result = spawnSync(process.execPath, [HOOK], { input: stdin, encoding: "utf8", env });
   return { code: result.status, stderr: result.stderr };
 }
 
@@ -225,6 +225,8 @@ const ROWS = [
     shell(`cd "${slashes(plain)}" && grep -n version package.json`), false],
   ["a cd that can fail before ; leaves the place unknown",
     shell(`cd "${slashes(plain)}/missing"; grep -rn foo .`), true],
+  ["a cd before ; whose grep only filters another command's output is allowed",
+    shell(`cd "${slashes(indexed)}"; git log --oneline | grep fix`), false],
   ["a search after the && chain of a cd is judged by the working folder",
     shell(`cd "${slashes(plain)}" && grep a package.json; grep -rn b .`), true],
   ["a pattern file outside the index does not stand in for the folder a search walks",
@@ -252,6 +254,13 @@ if (process.platform === "win32") {
 
 test("the refusal says the bypass marker works in a Monitor command too", () => {
   assert.match(run(shell("grep -rn foo .")).stderr, /Bash, PowerShell or Monitor command/);
+});
+
+test("a file named through $HOME inside the index is still blocked", () => {
+  const home = { ...process.env, HOME: root, USERPROFILE: root };
+  for (const path of ['"$HOME/indexed/a.mjs"', "${HOME}/indexed/a.mjs"]) {
+    assert.equal(run(shell(`grep -n version ${path}`, plain), home).code, 2, path);
+  }
 });
 
 for (const [name, stdin, blocked] of ROWS) {
