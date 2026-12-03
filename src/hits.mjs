@@ -8,10 +8,19 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { find } from "./find.mjs";
 import { fileIncludes, linesOf } from "./lines.mjs";
 import { absoluteOr, claudeConfigDir } from "./paths.mjs";
-import { checkOwnFolder, configChangedAt, UNREADABLE } from "./store.mjs";
+import { searchBudget, sessionPattern } from "./query.mjs";
+import { checkOwnFolder, configChangedAt, globFilter, UNREADABLE } from "./store.mjs";
 import { estimateSaving, helperTranscripts, mergeGroups, searchGroups } from "./savings.mjs";
 
 const SEARCH_TOOL = /^mcp__findwright__(find|search)$/;
+const REGEX_TOOL = "mcp__findwright__search";
+// The last line of an answer `search` wrote in full: "No matches." or an indented hit, context or
+// note line. A cut-short note, or a result the harness replaced or shortened, ends otherwise.
+const COMPLETE_ANSWER_END = /^(No matches\.| {2}\S.*)$/;
+// The most lines a Read returns when it is given no limit.
+const READ_LINES = 2000;
+// One line of a Read's result: its line number, a tab or an arrow, then the line's text.
+const READ_LINE = /^\s*(\d+)[\t→](.*)$/;
 const OPEN_TOOLS = { Read: "file_path", Edit: "file_path", Write: "file_path", MultiEdit: "file_path" };
 // A Write makes the file, and no search can name a file before it exists.
 const SCORED_OPENS = new Set(["Read", "Edit", "MultiEdit"]);
@@ -37,12 +46,15 @@ export function newestTranscript(root) {
   return files.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0] ?? null;
 }
 
-// The session's tool calls in order, each with its result text, the time it was made (whole
-// epoch milliseconds, or null when the row has no readable timestamp) and the id of the model
-// response that made it. A helper's transcript holds only side-chain rows, so `helper` keeps them.
+// The session's tool calls in order, each with its result text, whether a result was recorded and
+// whether it is an error,
+// the time it was made (whole epoch milliseconds, or null when the row has no readable timestamp)
+// and the id of the model response that made it. A helper's transcript holds only side-chain rows,
+// so `helper` keeps them.
 function calls(transcript, { helper = false } = {}) {
   const seq = [];
   const results = new Map();
+  const failed = new Set();
   // Most transcripts never call FindWright; one scan of the bytes skips parsing them.
   if (!fileIncludes(transcript, "mcp__findwright__")) return seq;
   for (const line of linesOf(transcript)) {
@@ -61,10 +73,13 @@ function calls(transcript, { helper = false } = {}) {
       if (part?.type === "tool_result") {
         const c = part.content;
         results.set(part.tool_use_id, Array.isArray(c) ? c.map((x) => x.text ?? "").join("\n") : String(c ?? ""));
+        if (part.is_error) failed.add(part.tool_use_id);
       }
     }
   }
-  return seq.map((c) => ({ ...c, result: results.get(c.id) ?? "" }));
+  return seq.map((c) => ({
+    ...c, result: results.get(c.id) ?? "", answered: results.has(c.id), failed: failed.has(c.id),
+  }));
 }
 
 // A path relative to the repo that stays inside it: outside one starts with `..`, or is still
@@ -81,6 +96,71 @@ const answered = (text) => new Set(text.split("\n").map((l) => l.trim().split(/\
 
 const queryOf = (search) => search.input.query ?? (search.input.patterns ?? []).join(" | ");
 
+// A regex answer that names every file holding its text: a recorded, successful one that ends the
+// way `search` ends an answer it wrote in full.
+const isCompleteRegexAnswer = (search) => search.name === REGEX_TOOL && search.answered && !search.failed
+  && COMPLETE_ANSWER_END.test(search.result.trimEnd().split("\n").at(-1));
+
+const listOf = (value) => (Array.isArray(value) ? value.map(String) : []);
+
+// Whether a search's globs let it read `path`.
+const covers = (search, path) => globFilter(listOf(search.input.globs))(path);
+
+/**
+ * The file's lines as the session's open showed them, or null unless the open is a Read of the
+ * whole file: no offset or limit, a result numbered from line 1, and fewer lines than a Read
+ * returns at most, since a file that long may go on past them. Text after the numbered lines,
+ * such as a note the harness appends, is not the file's.
+ */
+function wholeFileLines(open) {
+  if (open.name !== "Read" || open.failed || open.input.offset !== undefined || open.input.limit !== undefined) {
+    return null;
+  }
+  const lines = [];
+  for (const line of open.result.split(/\r?\n/)) {
+    const numbered = READ_LINE.exec(line);
+    if (!numbered || Number(numbered[1]) !== lines.length + 1) break;
+    lines.push(numbered[2]);
+  }
+  return lines.length > 0 && lines.length < READ_LINES ? lines : null;
+}
+
+// How long the patterns of one search may take on the opened file's path and lines.
+const MATCH_MS = 200;
+
+// Whether a pattern of the search may match one of `lines`, run the way `search` runs it: on the
+// linear engine where it can, otherwise under a deadline, so a transcript's pattern cannot stall
+// the close. A pattern that fails or runs out of time might match, so it counts as matching.
+function mayMatch(search, lines) {
+  const budget = searchBudget(MATCH_MS);
+  return listOf(search.input.patterns).some((pattern) => {
+    try {
+      return sessionPattern(pattern, search.input.ignoreCase === true).matchLines(lines, budget).length > 0;
+    } catch {
+      return true;
+    }
+  });
+}
+
+// Whether one search shows it was not looking for `wanted`, judged only by what the session saw at
+// the time. A complete regex answer does when its globs left the file out, since the session chose
+// to look elsewhere, or when the session's read of the whole file right after shows no line and no
+// path a pattern matches, so the file holds none of the text. Anything else shows nothing.
+function rulesOut(search, wanted, fileLines) {
+  if (!isCompleteRegexAnswer(search)) return false;
+  if (!covers(search, wanted)) return true;
+  return fileLines !== null && !mayMatch(search, [wanted]) && !mayMatch(search, fileLines);
+}
+
+// Whether the run was a lookup of the file `open` opened: a `find` asks where something is, so the
+// next open is what it looked for, and so does any run that named the file or that not every
+// search rules out.
+function lookedFor(run, wanted, open) {
+  if (run.some((search) => answered(search.result).has(wanted))) return true;
+  const fileLines = wholeFileLines(open);
+  return !run.every((search) => rulesOut(search, wanted, fileLines));
+}
+
 // One lookup: the run of searches that ended in the first open of `wanted`, scored once by one
 // answer, the last that named the file or else the run's last, so each lookup adds one answer's
 // bytes, as the usage counter's limit of ANSWER_BYTES per lookup expects.
@@ -92,6 +172,7 @@ function scoreRun(run, wanted, open) {
     hit: naming !== undefined,
     bytes: Math.min(ANSWER_BYTES, Buffer.byteLength(scoring.result)),
     query: queryOf(scoring),
+    tool: scoring.name === REGEX_TOOL ? "search" : "find",
     wanted,
     from: run[0].response,
     to: open.response,
@@ -99,11 +180,13 @@ function scoreRun(run, wanted, open) {
 }
 
 /**
- * The session's scored lookups in order: `[{ at, hit, bytes, query, wanted, from, to }]`. A lookup
- * is a run of searches, each within WINDOW calls of the last, scored by the first open of an
- * existing repo file that follows: a hit when any search of the run named it. A file the session
- * already opened or wrote scores nothing. `at` is when the run started (null without a
- * timestamp); `bytes` is the UTF-8 size of the answer that scored it, capped at ANSWER_BYTES;
+ * The session's scored lookups in order: `[{ at, hit, bytes, query, tool, wanted, from, to }]`. A
+ * lookup is a run of searches, each within WINDOW calls of the last, scored by the first open of
+ * an existing repo file that follows: a hit when any search of the run named it. A file the
+ * session already opened or wrote scores nothing, and neither does a file that a run of complete
+ * regex answers left out and was not looking for (`lookedFor`). `at` is when the run
+ * started (null without a timestamp); `bytes` is the UTF-8 size of the answer that scored it,
+ * capped at ANSWER_BYTES; `tool` is the kind of search that answer came from, `find` or `search`;
  * `from` and `to` are the ids of the responses that started the run and opened the file.
  */
 export function scoredSearches(transcript, root, { helper = false } = {}) {
@@ -125,18 +208,18 @@ export function scoredSearches(transcript, root, { helper = false } = {}) {
     const isFirstOpen = SCORED_OPENS.has(call.name) && !opened.has(path);
     opened.add(path);
     if (!run.length || !isFirstOpen) continue;
-    out.push(scoreRun(run, path, call));
+    if (lookedFor(run, path, call)) out.push(scoreRun(run, path, call));
     run = [];
   }
   return out;
 }
 
-// A session's score: `{ scored, hits, misses: [{ query, wanted }] }`.
+// A session's score: `{ scored, hits, misses: [{ query, tool, wanted }] }`.
 function tally(searches) {
   return {
     scored: searches.length,
     hits: searches.filter((s) => s.hit).length,
-    misses: searches.filter((s) => !s.hit).map(({ query, wanted }) => ({ query, wanted })),
+    misses: searches.filter((s) => !s.hit).map(({ query, tool, wanted }) => ({ query, tool, wanted })),
   };
 }
 
@@ -252,11 +335,14 @@ export function recordSession(root, { goal = DEFAULT_GOAL, transcript = newestTr
   };
 }
 
-// Why one wanted file was not in the answer.
+// Why one wanted file was not in the answer. A regex answer is exact, so `find`'s ranking and the
+// file's symbols cannot explain a regex miss: it gets the reason `regex`, which no config change
+// addresses.
 function diagnose(db, miss, model) {
   const file = db.prepare("SELECT kind, symbols FROM files WHERE path = ?").get(miss.wanted);
   if (!file) return { reason: "not-indexed", path: miss.wanted };
   if (file.kind === UNREADABLE) return { reason: "binary", path: miss.wanted };
+  if (miss.tool === "search") return { reason: "regex", path: miss.wanted };
   const rank = find(db, { query: miss.query, limit: 200, model }).findIndex((f) => f.path === miss.wanted);
   if (rank >= 0) return { reason: "ranked-low", path: miss.wanted, rank: rank + 1 };
   if (file.symbols === 0) return { reason: "no-symbols", path: miss.wanted, kind: file.kind };
@@ -286,5 +372,5 @@ export function assess(db, root, model = null) {
     const ranks = low.map((c) => c.rank).sort((a, b) => a - b);
     suggestions.push({ change: "limit", value: Math.min(30, ranks[Math.floor(ranks.length * 0.8)]), why: "the wanted file was found but listed past the answer's end" });
   }
-  return { misses: causes.length, byCause: Object.fromEntries(["not-indexed", "no-symbols", "ranked-low", "no-shared-words", "binary"].map((r) => [r, count(r).length])), suggestions };
+  return { misses: causes.length, byCause: Object.fromEntries(["not-indexed", "no-symbols", "ranked-low", "no-shared-words", "binary", "regex"].map((r) => [r, count(r).length])), suggestions };
 }

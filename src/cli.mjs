@@ -19,7 +19,7 @@
 // Runs from the repo root (or any folder inside it).
 
 import { gitRoot, openIndex, readConfig, refresh } from "./store.mjs";
-import { coverage, outline, search, symbols } from "./query.mjs";
+import { coverage, outline, PATH_ONLY_NOTE, search, symbols } from "./query.mjs";
 import { find } from "./find.mjs";
 import { assess, DEFAULT_GOAL, recordSession } from "./hits.mjs";
 import { send, setProject, setShare, status } from "./counts.mjs";
@@ -48,6 +48,7 @@ function parse(argv) {
 function printSearch(result) {
   for (const file of result.files) {
     console.log(file.path);
+    if (!file.hits.length) console.log(`  ${PATH_ONLY_NOTE}`);
     for (const h of file.hits) {
       for (const c of h.context.filter((c) => c.line < h.line)) console.log(`  ${c.line}- ${c.text}`);
       console.log(`  ${h.line}: ${h.text}${h.symbol ? `   [${h.symbol}]` : ""}`);
