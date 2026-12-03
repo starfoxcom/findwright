@@ -1,5 +1,5 @@
-// FindWright's own hit rate. A search scores when the session opens a project
-// file within the next few tool calls: a hit when that file was in the answer.
+// FindWright's own hit rate. A run of searches scores when the session next opens a project file
+// it had not opened before, within a few tool calls: a hit when a search of the run named it.
 // Each session's figure is appended to .findwright/hits.jsonl; `assess` reads the
 // misses back and says why they missed and what config change would help.
 
@@ -13,6 +13,8 @@ import { estimateSaving, helperTranscripts, mergeGroups, searchGroups } from "./
 
 const SEARCH_TOOL = /^mcp__findwright__(find|search)$/;
 const OPEN_TOOLS = { Read: "file_path", Edit: "file_path", Write: "file_path", MultiEdit: "file_path" };
+// A Write makes the file, and no search can name a file before it exists.
+const SCORED_OPENS = new Set(["Read", "Edit", "MultiEdit"]);
 const WINDOW = 8;
 const ANSWER_BYTES = 65536;
 export const DEFAULT_GOAL = 90;
@@ -77,33 +79,51 @@ const relativeTo = (root, path) => {
 // The project files an answer names: each line that starts with a path.
 const answered = (text) => new Set(text.split("\n").map((l) => l.trim().split(/\s|:/)[0]).filter((p) => p.includes(".")));
 
+const queryOf = (search) => search.input.query ?? (search.input.patterns ?? []).join(" | ");
+
+// One lookup: the run of searches that ended in the first open of `wanted`, scored once.
+function scoreRun(run, wanted, open) {
+  const naming = run.findLast((search) => answered(search.result).has(wanted));
+  return {
+    at: run[0].at,
+    hit: naming !== undefined,
+    bytes: run.reduce((sum, search) => sum + Math.min(ANSWER_BYTES, Buffer.byteLength(search.result)), 0),
+    query: queryOf(naming ?? run.at(-1)),
+    wanted,
+    from: run[0].response,
+    to: open.response,
+  };
+}
+
 /**
- * The session's scored searches in order: `[{ at, hit, bytes, query, wanted, from, to }]`. `at` is
- * when the search ran (null without a timestamp); `bytes` is its answer's UTF-8 size, capped at
- * ANSWER_BYTES; `from` and `to` are the ids of the responses that searched and opened the file.
+ * The session's scored lookups in order: `[{ at, hit, bytes, query, wanted, from, to }]`. A lookup
+ * is a run of searches, each within WINDOW calls of the last, scored by the first open of an
+ * existing repo file that follows: a hit when any search of the run named it. A file the session
+ * already opened or wrote scores nothing. `at` is when the run started (null without a
+ * timestamp); `bytes` sums its answers' UTF-8 sizes, each capped at ANSWER_BYTES; `from` and `to`
+ * are the ids of the responses that started the run and opened the file.
  */
 export function scoredSearches(transcript, root, { helper = false } = {}) {
-  const seq = calls(transcript, { helper });
   const out = [];
-  seq.forEach((call, i) => {
-    if (!SEARCH_TOOL.test(call.name)) return;
-    for (const next of seq.slice(i + 1, i + 1 + WINDOW)) {
-      if (SEARCH_TOOL.test(next.name)) return;
-      const key = OPEN_TOOLS[next.name];
-      const wanted = key && relativeTo(root, next.input[key] ?? "");
-      if (!wanted) continue;
-      out.push({
-        at: call.at,
-        hit: answered(call.result).has(wanted),
-        bytes: Math.min(ANSWER_BYTES, Buffer.byteLength(call.result)),
-        query: call.input.query ?? (call.input.patterns ?? []).join(" | "),
-        wanted,
-        from: call.response,
-        to: next.response,
-      });
-      return;
+  const opened = new Set();
+  let run = [];
+  let callsSinceSearch = 0;
+  for (const call of calls(transcript, { helper })) {
+    if (SEARCH_TOOL.test(call.name)) {
+      run.push(call);
+      callsSinceSearch = 0;
+      continue;
     }
-  });
+    if (run.length && ++callsSinceSearch > WINDOW) run = [];
+    const key = OPEN_TOOLS[call.name];
+    const path = key && relativeTo(root, call.input[key] ?? "");
+    if (!path) continue;
+    const isFirstOpen = SCORED_OPENS.has(call.name) && !opened.has(path);
+    opened.add(path);
+    if (!run.length || !isFirstOpen) continue;
+    out.push(scoreRun(run, path, call));
+    run = [];
+  }
   return out;
 }
 

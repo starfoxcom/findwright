@@ -17,7 +17,7 @@ Fall back to Grep, Glob or an agent only when FindWright returned nothing usable
 
 ## When a session closes
 
-When the user wraps a session up or a close-session step runs, in a repo with a `.findwright/` folder, run `node "{{HELPER}}/src/cli.mjs" hits` from the repo root. It scores the session's FindWright searches (a hit when the file the session opened next was in the answer), records the figure and prints `{rate, scored, goal, assess}`, with `saved` when it can price them.
+When the user wraps a session up or a close-session step runs, in a repo with a `.findwright/` folder, run `node "{{HELPER}}/src/cli.mjs" hits` from the repo root. It scores the session's FindWright searches (a hit when the file the session opened next for the first time was in the answer), records the figure and prints `{rate, scored, goal, assess}`, with `saved` when it can price them.
 
 - Report the rate against the goal.
 - With `saved.main` set, add one line: "and you saved an estimated $<main> in the main session and $<helpers> in helper sessions", said as an estimate that counts only the extra turns a missed search costs, so it errs low. With `saved.main` null, say the saving is not measurable yet and give `saved.why`. Name each model in `saved.unpriced` as left out of the estimate.

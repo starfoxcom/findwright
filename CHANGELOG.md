@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- The hit rate scores a search only by the first time the session opens an existing file in the repo after it. A file the session already had open, which it often edits after a search for something else, and a file it writes new, which no search can name before it exists, now count as neither a hit nor a miss, and the search is scored by the next first open instead. Searches run back to back, each within eight tool calls of the one before, count as one lookup, a hit when any of them named the file opened. Across 262 searches in seven projects, 80 of the 120 misses and many of the hits were re-opens or new files. The same rule feeds `assess`, the start-up notice to run `/findwright:fit` and the anonymous usage counts, so scored fairly the figure reads 68% (90 of 132 lookups) where it read 54% ([#218](https://github.com/starfoxcom/findwright/issues/218)).
+
 ## [2.5.0] - 2026-12-02
 
 ### Added
