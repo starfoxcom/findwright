@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { checkOwnFolder, gitRoot, globFilter, hasRules, openIndex, readConfig, refresh } from "./store.mjs";
 import { DEFAULT_GOAL, fellShort, history, sinceFit } from "./hits.mjs";
-import { coverage, outline, search, symbols } from "./query.mjs";
+import { coverage, outline, PATH_ONLY_NOTE, search, symbols } from "./query.mjs";
 import { find } from "./find.mjs";
 import { meaningModel } from "./meaning.mjs";
 import { failureToReport, sendDue } from "./counts.mjs";
@@ -48,7 +48,7 @@ const TOOLS = {
     },
   },
   search: {
-    description: "Search every indexed file with JavaScript regexes, like grep -n. Each hit names the symbol around it (function, heading, YAML key). Use it for any text or code search: alternation, globs and context lines all work.",
+    description: "Search every indexed file with JavaScript regexes, like grep -n. Each hit names the symbol around it (function, heading, YAML key). A pattern also matches file paths, so a file's name finds the file, listed first. Use it for any text or code search: alternation, globs and context lines all work.",
     inputSchema: {
       type: "object",
       properties: {
@@ -88,6 +88,7 @@ function formatSearch(result) {
   const out = [];
   for (const file of result.files) {
     out.push(file.path);
+    if (!file.hits.length) out.push(`  ${PATH_ONLY_NOTE}`);
     for (const h of file.hits) {
       for (const c of h.context.filter((c) => c.line < h.line)) out.push(`  ${c.line}- ${c.text}`);
       out.push(`  ${h.line}: ${h.text}${h.symbol ? `   [${h.symbol}]` : ""}`);

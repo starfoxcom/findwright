@@ -174,15 +174,30 @@ function enclosing(db, path, line) {
   ).get(path, line, line);
 }
 
-// Lines matching any of `patterns` (JavaScript regexes) in files matching `globs`.
-// With several patterns and `all`, a file must match each of them somewhere.
+/** The line an answer shows under a file that only its path matched. */
+export const PATH_ONLY_NOTE = "(the path matches; no line does)";
+
+// The files to search among those `keep` passes, each with which patterns match its path: files
+// whose path a pattern matches first, then the rest, each group by path. A file the shortlist left
+// out stays in when a pattern matches its path, since the shortlist reads only the text.
+function filesToSearch(db, regexes, { candidates, keep, budget }) {
+  const rows = db.prepare("SELECT path, text FROM body").all().filter((row) => keep(row.path));
+  const paths = rows.map((row) => row.path);
+  const matching = regexes.map((re) => new Set(re.matchLines(paths, budget)));
+  const named = (row) => row.named.some(Boolean);
+  return rows
+    .map((row, i) => ({ ...row, named: matching.map((found) => found.has(i)) }))
+    .filter((row) => !candidates || candidates.has(row.path) || named(row))
+    .sort((a, b) => Number(named(b)) - Number(named(a)) || a.path.localeCompare(b.path));
+}
+
+// Lines matching any of `patterns` (JavaScript regexes) in files matching `globs`, and files whose
+// path one of them matches, listed first, so a file's name finds the file. With several patterns
+// and `all`, a file must match each of them somewhere, in a line or in its path.
 export function search(db, { patterns, globs = [], ignoreCase = false, context = 0, limit = 200, all = false }) {
   const regexes = patterns.map((p) => sessionPattern(p, ignoreCase));
   const candidates = all ? shortlist(db, patterns) : unionOf(patterns.map((p) => shortlist(db, [p])));
   const keep = globFilter(globs);
-  const rows = candidates
-    ? db.prepare("SELECT path, text FROM body").all().filter((r) => candidates.has(r.path))
-    : db.prepare("SELECT path, text FROM body").all();
   const where = {
     exact: patterns.map((p) => linearRegExp(p, ignoreCase ? "i" : "")),
     literals: patterns.flatMap(requiredLiterals),
@@ -193,15 +208,16 @@ export function search(db, { patterns, globs = [], ignoreCase = false, context =
   let hits = 0;
   const budget = searchBudget();
   try {
-    for (const { path, text } of rows.sort((a, b) => a.path.localeCompare(b.path))) {
-      if (!keep(path)) continue;
+    for (const { path, text, named } of filesToSearch(db, regexes, { candidates, keep, budget })) {
       const lines = text.split(/\r?\n/);
       const perPattern = regexes.map((re) => re.matchLines(lines, budget));
-      if (all && perPattern.some((found) => found.length === 0)) continue;
+      if (all && perPattern.some((found, k) => found.length === 0 && !named[k])) continue;
       const matched = [...new Set(perPattern.flat())].sort((a, b) => a - b);
-      if (!matched.length) continue;
-      out.push({ path, hits: matched.map((i) => hit(db, path, lines, i, { context, shorten })) });
-      hits += matched.length;
+      const byPath = named.some(Boolean);
+      if (!matched.length && !byPath) continue;
+      out.push({ path, byPath, hits: matched.map((i) => hit(db, path, lines, i, { context, shorten })) });
+      // A file only its path matched counts as one hit toward the limit.
+      hits += Math.max(1, matched.length);
       if (hits >= limit) break;
     }
   } catch (error) {
