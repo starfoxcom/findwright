@@ -55,7 +55,7 @@ const optionsMatch = (pattern) => (rest) => {
 };
 // A program file run as the first word after an interpreter's name, with nothing before it, so no
 // inline code, no preloaded module and no program read from the pipe. What the program prints is
-// its own output. A path that starts with a quoted variable and a slash (`"$HOME/x.py"`) still
+// its own output. A path that starts with a quoted variable and a slash (`"$SCRIPTS/x.py"`) still
 // names one file, since quoting keeps the value one word; the hook guards habits, not intent, so
 // it does not weigh a variable set on purpose to an option.
 const SCRIPT_START = new RegExp(`^([\\w./\\\\]|${EXPANSION}[/\\\\])`);
@@ -276,6 +276,10 @@ function startsWithSearchTool(token) {
 }
 
 const NAME_EXPANSION = /\$(\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)/g;
+// `$HOME` or `${HOME}`, which every shell expands to the home folder wherever it stands in a word,
+// so the reading takes it as that folder, the way it takes a leading `~`.
+const HOME_VARIABLE = /^\$(?:HOME(?!\w)|\{HOME\})/;
+const HOME_VARIABLE_ANYWHERE = /\$(?:HOME(?!\w)|\{HOME\})/g;
 // A `$` that starts any other expansion: a positional or special parameter (`"$@"` yields several
 // words), `${...}` with an operator, `$(...)`, `$[...]` arithmetic, or one of zsh's (`"$=name"`
 // splits into words). A `$` before any other character, such as a regex's end anchor
@@ -285,8 +289,9 @@ const OTHER_EXPANSION = /\$(?=[\w{([@*#?$!\-=~^+])/;
 // The quoted text starting at `at` as the shell reads it, with where it ends; undefined when no
 // quote starts there, null when it never closes, holds an expansion other than a plain variable
 // inside double quotes, or a backtick, which can run a command or yield several words, or joins
-// two lines with a backslash, which Bash removes. Each plain variable is one EXPANSION in the
-// text: quoting keeps its value one word, but that word is unknown.
+// two lines with a backslash, which Bash removes. `$HOME` and `${HOME}` become the home folder;
+// each other plain variable is one EXPANSION in the text: quoting keeps its value one word, but
+// that word is unknown.
 function readQuoted(command, at) {
   const quote = command[at];
   if (quote !== "'" && quote !== '"') return undefined;
@@ -296,7 +301,7 @@ function readQuoted(command, at) {
   if (end >= command.length) return null;
   const text = command.slice(at + 1, end);
   if (quote === "'") return { text, end };
-  const named = text.replace(NAME_EXPANSION, EXPANSION);
+  const named = text.replace(HOME_VARIABLE_ANYWHERE, () => homedir()).replace(NAME_EXPANSION, EXPANSION);
   if (/`|\\\n/.test(named) || OTHER_EXPANSION.test(named)) return null;
   return { text: named.replace(/\\(["\\])/g, "$1"), end };
 }
@@ -310,7 +315,8 @@ const UNREAD_CHARACTER = /(?![ \t\n])[\p{Cc}\p{Cf}\p{Z}]/u;
 // plain variable in double quotes, a backslash before a line break, an unread character
 // anywhere, or any unquoted character the reading does not account for. A word spelled with a
 // quote or a backslash says so, since a quoted string can be a command another shell runs. A
-// lone `~` that starts a word, or one before a slash, is the home folder, as Bash expands it.
+// lone `~` that starts a word, or one before a slash, is the home folder, as Bash expands it, and
+// so is an unquoted `$HOME` or `${HOME}` anywhere in a word.
 function tokenize(command) {
   if (UNREAD_CHARACTER.test(command)) return null;
   const tokens = [];
@@ -351,6 +357,9 @@ function tokenize(command) {
       word = (word ?? "") + rest[0];
     } else if (word === null && /^~(?=$|[/ \t\n;&|])/.test(rest)) {
       word = homedir();
+    } else if (HOME_VARIABLE.test(rest)) {
+      word = (word ?? "") + homedir();
+      at += HOME_VARIABLE.exec(rest)[0].length - 1;
     } else {
       return null;
     }
