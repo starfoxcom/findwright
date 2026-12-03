@@ -46,6 +46,7 @@ findwright outline <path>
 findwright coverage                        # files per type, and files with no symbols
 findwright refresh                         # bring the index level with the working tree
 findwright try <rules.json>                # what draft rules would name, without saving them
+findwright repos [add|remove <folder>]     # the other repos a search may name
 findwright counts status|share on|share off|project <kind>|send   # the opt-in usage counts
 findwright follow [--plugin <folder>]      # bring the helper to the release the plugin pins
 findwright home auto-update on|off         # Claude Code's auto-update for the wrights marketplace
@@ -55,6 +56,8 @@ findwright home install-guidance|remove-guidance   # the agent guidance in Claud
 A glob starting with `!` leaves out the files it matches, as in ripgrep: `--glob '*.md' --glob '!CHANGELOG.md'` searches every Markdown file but the changelog, and `!` globs alone search every other file.
 
 `findwright-mcp` runs the same queries as an MCP server over stdio. Every call first re-reads the files whose size or modified time changed, so answers match the working tree.
+
+A session searches its own repo. To look in another one, add the folder that holds your repos once, `findwright repos add ~/code`, and pass the repo's folder name as `repo` to `find`, `search`, `symbols` or `outline`. The catalog lists the added folder itself when it is a repo, and the repos directly inside it that use FindWright (they have a `.findwright/` folder). Each repo keeps its own index, which the search brings up to date first, and the answer's first line names the repo's folder, since its paths are relative to it. Only folders you add are ever searched. The list lives in `~/.findwright/repos.json`.
 
 ## Per-project settings
 
