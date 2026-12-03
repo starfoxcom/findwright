@@ -102,7 +102,7 @@ function searchRoot(search, root) {
   return line ? REPO_LINE.exec(line)[1] : null;
 }
 
-// Where an opened file sits, as `{ root, path, file, searches }`: in the session's repo or in a
+// Where an opened file sits, as `{ root, path, searches }`: in the session's repo or in a
 // repo a search of the run ran in, with the run's searches that ran there. Null when it is in
 // neither.
 function placeOfOpen(run, root, input) {
@@ -111,7 +111,7 @@ function placeOfOpen(run, root, input) {
     const path = relativeTo(place, input);
     if (!path) continue;
     const searches = run.filter((search) => searchRoot(search, root) === place);
-    return { root: place, path, file: resolve(place, path), searches };
+    return { root: place, path, searches };
   }
   return null;
 }
@@ -229,13 +229,16 @@ export function scoredSearches(transcript, root, { helper = false } = {}) {
       callsSinceSearch = 0;
       continue;
     }
-    const key = OPEN_TOOLS[call.name];
-    const place = key && placeOfOpen(run, root, call.input[key] ?? "");
-    if (!place) continue;
-    const isFirstOpen = SCORED_OPENS.has(call.name) && !opened.has(place.file);
-    opened.add(place.file);
-    if (!run.length || !isFirstOpen) continue;
-    if (place.searches.length && lookedFor(place.searches, place.path, call)) {
+    const input = call.input[OPEN_TOOLS[call.name]];
+    if (typeof input !== "string" || !input) continue;
+    // Every open counts, wherever the file is, so a later open of it is never a first one.
+    const file = resolve(root, input);
+    const isFirstOpen = SCORED_OPENS.has(call.name) && !opened.has(file);
+    opened.add(file);
+    // An open where none of the run's searches ran leaves the run to the open it was looking for.
+    const place = placeOfOpen(run, root, input);
+    if (!place?.searches.length || !isFirstOpen) continue;
+    if (lookedFor(place.searches, place.path, call)) {
       const lookup = scoreRun(place.searches, place.path, call);
       out.push(place.root === root ? lookup : { ...lookup, repo: place.root });
     }
@@ -244,14 +247,19 @@ export function scoredSearches(transcript, root, { helper = false } = {}) {
   return out;
 }
 
-// A session's score: `{ scored, hits, misses: [{ query, tool, wanted, repo? }] }`, `repo` naming
-// the catalogued repo's folder a miss's file is in when it is not the session's.
+// A session's score: `{ scored, hits, misses: [{ query, tool, wanted, repo? }], elsewhere? }`.
+// `repo` names the catalogued repo's folder a miss's file is in when it is not the session's, and
+// `elsewhere` counts the lookups in such repos, `{ scored, hits }`, which this repo's rules cannot
+// change.
 function tally(searches) {
+  const elsewhere = searches.filter((s) => s.repo);
+  const elsewhereHits = elsewhere.filter((s) => s.hit).length;
   return {
     scored: searches.length,
     hits: searches.filter((s) => s.hit).length,
     misses: searches.filter((s) => !s.hit)
       .map(({ query, tool, wanted, repo }) => ({ query, tool, wanted, ...(repo && { repo }) })),
+    ...(elsewhere.length && { elsewhere: { scored: elsewhere.length, hits: elsewhereHits } }),
   };
 }
 
@@ -275,16 +283,26 @@ function parseLine(line) {
 
 const rateOf = (h) => (100 * h.hits) / h.scored;
 
+// The rate of a session's lookups in this repo alone, the ones its rules can change; null when it
+// had none.
+function rateHere(h) {
+  const scored = h.scored - (Number(h.elsewhere?.scored) || 0);
+  return scored > 0 ? (100 * (h.hits - (Number(h.elsewhere?.hits) || 0))) / scored : null;
+}
+
 /** The sessions recorded since the config last changed, so a fit starts the count again. */
 export function sinceFit(root, sessions) {
   const changed = configChangedAt(root);
   return sessions.filter((h) => Date.parse(h.at ?? h.date) > changed);
 }
 
-/** Whether the last few recorded sessions all fell short of `goal`. */
+/**
+ * Whether the last few recorded sessions all fell short of `goal` in this repo: lookups in other
+ * repos leave the count out, since a fit here cannot change them.
+ */
 export function fellShort(sessions, goal) {
   const recent = sessions.slice(-SESSIONS_BEFORE_ASSESS);
-  return recent.length === SESSIONS_BEFORE_ASSESS && recent.every((h) => rateOf(h) < goal);
+  return recent.length === SESSIONS_BEFORE_ASSESS && recent.every((h) => (rateHere(h) ?? goal) < goal);
 }
 
 // A transcript that cannot be read or parsed, or vanishes while being read, gives `fallback`, so
