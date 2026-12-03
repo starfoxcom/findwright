@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { assess, recordSession, scoredSearches, sinceFit, transcriptsOf } from "../src/hits.mjs";
-import { openIndex } from "../src/store.mjs";
+import { openIndex, refresh } from "../src/store.mjs";
 
 const short = (n, fields) => ({ session: `s${n}`, scored: 10, hits: 5, misses: [], ...fields });
 
@@ -66,8 +66,8 @@ const toolUse = (id, name, input) => JSON.stringify({
   type: "assistant", timestamp: "2026-11-26T12:00:00.000Z",
   message: { id: `r-${id}`, content: [{ type: "tool_use", id, name, input }] },
 });
-const toolResult = (id, text) => JSON.stringify({
-  type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: text }] },
+const toolResult = (id, text, isError = false) => JSON.stringify({
+  type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: text, is_error: isError }] },
 });
 
 test("a file opened outside the repo is skipped and the next one inside is scored", () => {
@@ -84,11 +84,13 @@ test("a file opened outside the repo is skipped and the next one inside is score
   rmSync(root, { recursive: true, force: true });
 });
 
-// The session's scored searches as `[{ hit, wanted }]`, from calls written as [id, tool, input, result].
+// The session's scored searches as `[{ hit, wanted }]`, from calls written as
+// [id, tool, input, result, failed].
 function scoredOf(root, steps) {
   const transcript = join(root, "session.jsonl");
-  writeFileSync(transcript, steps.flatMap(([id, name, input, result]) =>
-    result === undefined ? [toolUse(id, name, input)] : [toolUse(id, name, input), toolResult(id, result)]).join("\n"));
+  writeFileSync(transcript, steps.flatMap(([id, name, input, result, failed]) => (result === undefined
+    ? [toolUse(id, name, input)]
+    : [toolUse(id, name, input), toolResult(id, result, failed)])).join("\n"));
   return scoredSearches(transcript, root).map(({ hit, wanted }) => ({ hit, wanted }));
 }
 
@@ -120,7 +122,8 @@ test("only the first open of a file that already exists scores a search", () => 
 test("back-to-back searches score once, a hit when any of them named the file", () => {
   const root = repoFittedAt(new Date());
   const read = (id) => [id, "Read", { file_path: join(root, "a.mjs") }];
-  const search = (id, answer) => [id, "mcp__findwright__search", { patterns: ["x"] }, answer];
+  // The pattern names a.mjs by its path, so every run below is a lookup of the file read.
+  const search = (id, answer) => [id, "mcp__findwright__search", { patterns: ["a\\.mjs"] }, answer];
   const cases = [
     ["the first search named it", [search("1", "a.mjs\n  3: x"), search("2", "b.mjs\n  9: x"), read("3")], true],
     ["the last search named it", [search("1", "No matches."), search("2", "a.mjs\n  3: x"), read("3")], true],
@@ -139,6 +142,74 @@ test("back-to-back searches score once, a hit when any of them named the file", 
     ["an open at the ninth call is not scored", [search("1", "a.mjs\n  3: x"), ...shellCalls(8), read("2")], []],
   ];
   for (const [name, steps, expected] of boundary) assert.deepEqual(scoredOf(root, steps), expected, name);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("a run of complete regex answers scores a file it named, or one the session did not see lack the text", () => {
+  const root = repoFittedAt(new Date());
+  const shown = (text) => text.split("\n").map((line, i) => `${i + 1}\t${line}`).join("\n");
+  const read = (id, { name = "a.mjs", text = "export const a = 1;", input = {} } = {}) =>
+    [id, "Read", { file_path: join(root, name), ...input }, shown(text)];
+  const search = (id, input, answer, failed = false) => [id, "mcp__findwright__search", input, answer, failed];
+  const miss = [{ hit: false, wanted: "a.mjs" }];
+  const longName = `${"a".repeat(32)}.mjs`;
+  const cases = [
+    ["a complete answer of other files is not scored",
+      [search("1", { patterns: ["q"] }, "b.mjs\n  3: q"), read("2")], []],
+    ["no matches is not scored", [search("1", { patterns: ["q"] }, "No matches."), read("2")], []],
+    ["a note the harness appends after the file's lines is not the file's",
+      [search("1", { patterns: ["q"] }, "No matches."),
+        ["2", "Read", { file_path: join(root, "a.mjs") }, `${shown("export const a = 1;")}\n\nnote: q`]], []],
+    ["a complete answer naming the file is a hit",
+      [search("1", { patterns: ["q"] }, "a.mjs\n  3: q"), read("2")], [{ hit: true, wanted: "a.mjs" }]],
+    ["a file whose lines the session saw hold the text is scored",
+      [search("1", { patterns: ["q"] }, "No matches."), read("2", { text: "const q = 1;" })], miss],
+    ["a pattern naming the path scores the file",
+      [search("1", { patterns: ["y", "a\\.mjs"] }, "b.mjs\n  3: a.mjs"), read("2")], miss],
+    ["an ignore-case pattern naming the path scores the file",
+      [search("1", { patterns: ["A\\.MJS"], ignoreCase: true }, "No matches."), read("2")], miss],
+    ["an ignore-case pattern naming neither is not scored",
+      [search("1", { patterns: ["zzz"], ignoreCase: true }, "No matches."), read("2")], []],
+    ["a file the search's globs leave out is not scored",
+      [search("1", { patterns: ["q"], globs: ["src/**"] }, "No matches."), read("2", { text: "q" })], []],
+    ["a read of part of the file is scored",
+      [search("1", { patterns: ["q"] }, "No matches."), read("2", { input: { offset: 10 } })], miss],
+    ["a read as long as a Read returns at most is scored",
+      [search("1", { patterns: ["q"] }, "No matches."), read("2", { text: "y\n".repeat(1999) + "y" })], miss],
+    ["an edit as the first open is scored", [search("1", { patterns: ["q"] }, "No matches."),
+      ["2", "Edit", { file_path: join(root, "a.mjs") }, "The file was updated."]], miss],
+    ["an answer cut short is scored",
+      [search("1", { patterns: ["q"] }, "b.mjs\n  3: q\n(more matches; narrow the search)"), read("2")], miss],
+    ["an answer stopped by the time limit is scored",
+      [search("1", { patterns: ["q"] }, "(stopped after 2 s: this pattern is slow)"), read("2")], miss],
+    ["an answer in another shape is scored",
+      [search("1", { patterns: ["q"] }, "Output too large; saved to a file."), read("2")], miss],
+    ["a failed search is scored",
+      [search("1", { patterns: ["q"] }, "Invalid regular expression", true), read("2")], miss],
+    ["a search with no recorded answer is scored",
+      [["1", "mcp__findwright__search", { patterns: ["q"] }], read("2")], miss],
+    ["a pattern that runs out of time counts as matching",
+      [search("1", { patterns: ["^(a+)+$"], ignoreCase: true }, "No matches."), read("2", { name: longName })],
+      [{ hit: false, wanted: longName }]],
+    ["a run with a find is scored", [
+      ["1", "mcp__findwright__find", { query: "x" }, "b.mjs\n"],
+      search("2", { patterns: ["q"] }, "No matches."), read("3")], miss],
+  ];
+  for (const [name, steps, expected] of cases) assert.deepEqual(scoredOf(root, steps), expected, name);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("assess gives a regex miss its own cause and no find limit to raise", () => {
+  const root = repoFittedAt(new Date());
+  writeFileSync(join(root, "a.mjs"), "export const a = 1;\n");
+  execFileSync("git", ["add", "."], { cwd: root });
+  const misses = [{ query: "a\\.mjs", tool: "search", wanted: "a.mjs" }];
+  writeFileSync(join(root, ".findwright", "hits.jsonl"), `${JSON.stringify(short(1, { misses }))}\n`);
+  const db = openIndex(root);
+  refresh(db, root);
+  const report = assess(db, root);
+  db.close();
+  assert.deepEqual({ regex: report.byCause.regex, suggestions: report.suggestions }, { regex: 1, suggestions: [] });
   rmSync(root, { recursive: true, force: true });
 });
 
