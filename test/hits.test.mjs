@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { assess, recordSession, scoredSearches, sinceFit, transcriptsOf } from "../src/hits.mjs";
+import { assess, fellShort, recordSession, scoredSearches, sinceFit, transcriptsOf } from "../src/hits.mjs";
 import { openIndex, refresh } from "../src/store.mjs";
 
 const short = (n, fields) => ({ session: `s${n}`, scored: 10, hits: 5, misses: [], ...fields });
@@ -82,6 +82,64 @@ test("a file opened outside the repo is skipped and the next one inside is score
   const scored = scoredSearches(transcript, root).map(({ hit, wanted }) => ({ hit, wanted }));
   assert.deepEqual(scored, [{ hit: true, wanted: "src/hits.mjs" }]);
   rmSync(root, { recursive: true, force: true });
+});
+
+test("a file in a catalogued repo is scored by the searches that ran there", () => {
+  const root = repoFittedAt(new Date());
+  const other = mkdtempSync(join(tmpdir(), "findwright-other-"));
+  const transcript = join(root, "session.jsonl");
+  writeFileSync(transcript, [
+    toolUse("1", "Read", { file_path: join(other, "src", "c.mjs") }),
+    toolUse("2", "mcp__findwright__find", { query: "q", repo: "other" }),
+    toolResult("2", `In other at ${other}; its paths are relative to that folder.\nsrc/c.mjs\nsrc/a.mjs\n`),
+    toolUse("3", "Read", { file_path: join(root, "src", "x.mjs") }),
+    toolUse("4", "Read", { file_path: join(other, "src", "c.mjs") }),
+    toolUse("5", "Read", { file_path: join(other, "src", "a.mjs") }),
+    toolUse("6", "mcp__findwright__find", { query: "q" }),
+    toolResult("6", "src/a.mjs\n"),
+    toolUse("7", "Read", { file_path: join(other, "src", "b.mjs") }),
+    toolUse("8", "Read", { file_path: join(root, "src", "a.mjs") }),
+  ].join("\n"));
+  const scored = scoredSearches(transcript, root).map(({ hit, wanted, repo }) => ({ hit, wanted, repo }));
+  assert.deepEqual(scored, [
+    { hit: true, wanted: "src/a.mjs", repo: other },
+    { hit: true, wanted: "src/a.mjs", repo: undefined },
+  ], "an open where no search of the run ran keeps the run in both directions, a file opened before"
+    + " the search there is no first open, and the same path here is its own first open");
+  rmSync(root, { recursive: true, force: true });
+  rmSync(other, { recursive: true, force: true });
+});
+
+test("a nested catalogued repo, a null repo and a drive letter's case each score one way", () => {
+  const root = repoFittedAt(new Date());
+  const sub = join(root, "packages", "sub");
+  const recase = (path, change) => change(path[0]) + path.slice(1);
+  const transcript = join(root, "session.jsonl");
+  writeFileSync(transcript, [
+    toolUse("1", "Read", { file_path: recase(join(root, "src", "c.mjs"), (c) => c.toLowerCase()) }),
+    toolUse("2", "mcp__findwright__find", { query: "q", repo: "sub" }),
+    toolResult("2", `In sub at ${sub}; its paths are relative to that folder.\nsrc/a.mjs\n`),
+    toolUse("3", "Read", { file_path: join(sub, "src", "a.mjs") }),
+    toolUse("4", "mcp__findwright__find", { query: "q", repo: null }),
+    toolResult("4", "src/c.mjs\nsrc/b.mjs\n"),
+    toolUse("5", "Read", { file_path: recase(join(root, "src", "c.mjs"), (c) => c.toUpperCase()) }),
+    toolUse("6", "Read", { file_path: join(root, "src", "b.mjs") }),
+  ].join("\n"));
+  const scored = scoredSearches(transcript, root).map(({ hit, wanted, repo }) => ({ hit, wanted, repo }));
+  assert.deepEqual(scored, [
+    { hit: true, wanted: "src/a.mjs", repo: sub },
+    { hit: true, wanted: "src/b.mjs", repo: undefined },
+  ], "the innermost repo holds the file, a null repo is this one, and a re-open in another case is no first open");
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("only lookups in this repo decide whether its sessions fell short", () => {
+  const sessions = (fields) => [1, 2, 3].map((n) => short(n, fields));
+  assert.equal(fellShort(sessions({}), 90), true, "half the lookups here missed");
+  assert.equal(fellShort(sessions({ scored: 4, hits: 2, elsewhere: { scored: 2, hits: 0 } }), 90), false,
+    "every miss was in another repo");
+  assert.equal(fellShort(sessions({ scored: 2, hits: 0, elsewhere: { scored: 2, hits: 0 } }), 90), false,
+    "no lookup here at all");
 });
 
 // The session's scored searches as `[{ hit, wanted }]`, from calls written as
