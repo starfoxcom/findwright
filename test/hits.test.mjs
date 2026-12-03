@@ -130,9 +130,15 @@ test("back-to-back searches score once, a hit when any of them named the file", 
       search("3", "b.mjs\n  9: x"), read("4")], true],
   ];
   for (const [name, steps, hit] of cases) assert.deepEqual(scoredOf(root, steps), [{ hit, wanted: "a.mjs" }], name);
-  const shellCalls = Array.from({ length: 8 }, (_, i) => [`b${i}`, "Bash", { command: "ls" }]);
-  const window = [search("1", "a.mjs\n  3: x"), ...shellCalls, read("2")];
-  assert.deepEqual(scoredOf(root, window), [], "an open past the window after the run is not scored");
+  const shellCalls = (count) => Array.from({ length: count }, (_, i) => [`b${i}`, "Bash", { command: "ls" }]);
+  const searchAfter = (count) =>
+    [search("1", "a.mjs\n  3: x"), ...shellCalls(count), search("2", "b.mjs\n  9: x"), read("3")];
+  const boundary = [
+    ["a search at the eighth call joins the run", searchAfter(7), [{ hit: true, wanted: "a.mjs" }]],
+    ["a search at the ninth call starts a new run", searchAfter(8), [{ hit: false, wanted: "a.mjs" }]],
+    ["an open at the ninth call is not scored", [search("1", "a.mjs\n  3: x"), ...shellCalls(8), read("2")], []],
+  ];
+  for (const [name, steps, expected] of boundary) assert.deepEqual(scoredOf(root, steps), expected, name);
   rmSync(root, { recursive: true, force: true });
 });
 

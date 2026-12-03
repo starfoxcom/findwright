@@ -109,12 +109,13 @@ export function scoredSearches(transcript, root, { helper = false } = {}) {
   let run = [];
   let callsSinceSearch = 0;
   for (const call of calls(transcript, { helper })) {
+    // Every call, a search included, past WINDOW calls after the run's last search ends the run.
+    if (run.length && ++callsSinceSearch > WINDOW) run = [];
     if (SEARCH_TOOL.test(call.name)) {
       run.push(call);
       callsSinceSearch = 0;
       continue;
     }
-    if (run.length && ++callsSinceSearch > WINDOW) run = [];
     const key = OPEN_TOOLS[call.name];
     const path = key && relativeTo(root, call.input[key] ?? "");
     if (!path) continue;
