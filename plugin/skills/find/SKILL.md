@@ -15,6 +15,8 @@ The lookup sequence for **FindWright**'s tools. Follow it in order and stop at t
 4. `outline` with a path: its symbols and line ranges, to read only the part you need.
 5. `coverage` when a file seems missing: what the index reads and which files yield no symbol.
 
+For code in another of the user's repos, pass its folder name as `repo` to `find`, `search`, `symbols` or `outline`; the answer's first line names that repo's folder, and its paths are relative to it. A repo is there once the user adds the folder that holds it with `findwright repos add <folder>`; an unknown name lists the repos there are.
+
 The index updates itself on every call. When `coverage` shows files the work searches with no symbol, run `/findwright:fit`: it writes the rules that name their symbols in `.findwright/config.json`.
 
 ## Falling back to Grep and Glob

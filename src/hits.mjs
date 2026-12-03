@@ -91,6 +91,37 @@ const relativeTo = (root, path) => {
   return isInsideRepo(rel) ? rel : null;
 };
 
+// The line a search's answer opens with when it ran in a catalogued repo, naming that repo's folder.
+const REPO_LINE = /^In .+? at (.+); its paths are relative to that folder\.$/;
+
+// The folder a search ran in: the session's repo, or the catalogued repo its answer names; null
+// for a search of another repo whose answer names none, such as one that failed.
+function searchRoot(search, root) {
+  // A null `repo` is left out, as the server reads it.
+  if (search.input.repo == null) return root;
+  const line = search.result.split("\n").slice(0, 2).find((l) => REPO_LINE.test(l));
+  return line ? REPO_LINE.exec(line)[1] : null;
+}
+
+// Where an opened file sits, as `{ root, path, searches }`: in the session's repo or in a
+// repo a search of the run ran in, the innermost one holding it as git finds a repo, with the
+// run's searches that ran there. Null when it is in neither.
+function placeOfOpen(run, root, input) {
+  const roots = new Set([root, ...run.map((search) => searchRoot(search, root)).filter(Boolean)]);
+  const holding = [...roots].map((place) => ({ place, path: relativeTo(place, input) }))
+    .filter(({ path }) => path);
+  if (!holding.length) return null;
+  const { place, path } = holding.reduce((inner, next) => (next.path.length < inner.path.length ? next : inner));
+  return { root: place, path, searches: run.filter((search) => searchRoot(search, root) === place) };
+}
+
+// The key a first open is known by: the file's absolute path, in one letter case on Windows,
+// whose paths ignore it.
+const openKey = (root, input) => {
+  const file = resolve(root, input);
+  return process.platform === "win32" ? file.toLowerCase() : file;
+};
+
 // The project files an answer names: each line that starts with a path.
 const answered = (text) => new Set(text.split("\n").map((l) => l.trim().split(/\s|:/)[0]).filter((p) => p.includes(".")));
 
@@ -182,7 +213,9 @@ function scoreRun(run, wanted, open) {
 /**
  * The session's scored lookups in order: `[{ at, hit, bytes, query, tool, wanted, from, to }]`. A
  * lookup is a run of searches, each within WINDOW calls of the last, scored by the first open of
- * an existing repo file that follows: a hit when any search of the run named it. A file the
+ * an existing repo file that follows: a hit when any search of the run named it. A file in a
+ * catalogued repo that a search of the run ran in is scored by those searches, and its lookup
+ * carries `repo`, that repo's folder. A file the
  * session already opened or wrote scores nothing, and neither does a file that a run of complete
  * regex answers left out and was not looking for (`lookedFor`). `at` is when the run
  * started (null without a timestamp); `bytes` is the UTF-8 size of the answer that scored it,
@@ -202,24 +235,37 @@ export function scoredSearches(transcript, root, { helper = false } = {}) {
       callsSinceSearch = 0;
       continue;
     }
-    const key = OPEN_TOOLS[call.name];
-    const path = key && relativeTo(root, call.input[key] ?? "");
-    if (!path) continue;
-    const isFirstOpen = SCORED_OPENS.has(call.name) && !opened.has(path);
-    opened.add(path);
-    if (!run.length || !isFirstOpen) continue;
-    if (lookedFor(run, path, call)) out.push(scoreRun(run, path, call));
+    const input = call.input[OPEN_TOOLS[call.name]];
+    if (typeof input !== "string" || !input) continue;
+    // Every open counts, wherever the file is, so a later open of it is never a first one.
+    const file = openKey(root, input);
+    const isFirstOpen = SCORED_OPENS.has(call.name) && !opened.has(file);
+    opened.add(file);
+    // An open where none of the run's searches ran leaves the run to the open it was looking for.
+    const place = placeOfOpen(run, root, input);
+    if (!place?.searches.length || !isFirstOpen) continue;
+    if (lookedFor(place.searches, place.path, call)) {
+      const lookup = scoreRun(place.searches, place.path, call);
+      out.push(place.root === root ? lookup : { ...lookup, repo: place.root });
+    }
     run = [];
   }
   return out;
 }
 
-// A session's score: `{ scored, hits, misses: [{ query, tool, wanted }] }`.
+// A session's score: `{ scored, hits, misses: [{ query, tool, wanted, repo? }], elsewhere? }`.
+// `repo` names the catalogued repo's folder a miss's file is in when it is not the session's, and
+// `elsewhere` counts the lookups in such repos, `{ scored, hits }`, which this repo's rules cannot
+// change.
 function tally(searches) {
+  const elsewhere = searches.filter((s) => s.repo);
+  const elsewhereHits = elsewhere.filter((s) => s.hit).length;
   return {
     scored: searches.length,
     hits: searches.filter((s) => s.hit).length,
-    misses: searches.filter((s) => !s.hit).map(({ query, tool, wanted }) => ({ query, tool, wanted })),
+    misses: searches.filter((s) => !s.hit)
+      .map(({ query, tool, wanted, repo }) => ({ query, tool, wanted, ...(repo && { repo }) })),
+    ...(elsewhere.length && { elsewhere: { scored: elsewhere.length, hits: elsewhereHits } }),
   };
 }
 
@@ -243,16 +289,26 @@ function parseLine(line) {
 
 const rateOf = (h) => (100 * h.hits) / h.scored;
 
+// The rate of a session's lookups in this repo alone, the ones its rules can change; null when it
+// had none.
+function rateHere(h) {
+  const scored = h.scored - (Number(h.elsewhere?.scored) || 0);
+  return scored > 0 ? (100 * (h.hits - (Number(h.elsewhere?.hits) || 0))) / scored : null;
+}
+
 /** The sessions recorded since the config last changed, so a fit starts the count again. */
 export function sinceFit(root, sessions) {
   const changed = configChangedAt(root);
   return sessions.filter((h) => Date.parse(h.at ?? h.date) > changed);
 }
 
-/** Whether the last few recorded sessions all fell short of `goal`. */
+/**
+ * Whether the last few recorded sessions all fell short of `goal` in this repo: lookups in other
+ * repos leave the count out, since a fit here cannot change them.
+ */
 export function fellShort(sessions, goal) {
   const recent = sessions.slice(-SESSIONS_BEFORE_ASSESS);
-  return recent.length === SESSIONS_BEFORE_ASSESS && recent.every((h) => rateOf(h) < goal);
+  return recent.length === SESSIONS_BEFORE_ASSESS && recent.every((h) => (rateHere(h) ?? goal) < goal);
 }
 
 // A transcript that cannot be read or parsed, or vanishes while being read, gives `fallback`, so
@@ -354,10 +410,12 @@ const extensionOf = (path) => (path.match(/\.[^./]+$/)?.[0] ?? path.replace(/^.*
 /**
  * The misses of the recorded sessions, sorted by cause, with the config changes
  * that would address them. Nothing is changed: the person decides. A miss recorded for a file
- * outside the repo is left out, since the repo's index can never hold it.
+ * outside the repo, a catalogued repo's included, is left out, since this repo's index can never
+ * hold it.
  */
 export function assess(db, root, model = null) {
-  const misses = history(root).flatMap((h) => h.misses).filter((m) => isInsideRepo(String(m.wanted ?? "")));
+  const misses = history(root).flatMap((h) => h.misses)
+    .filter((m) => m.repo === undefined && isInsideRepo(String(m.wanted ?? "")));
   const causes = misses.map((m) => ({ ...m, ...diagnose(db, m, model) }));
   const count = (reason) => causes.filter((c) => c.reason === reason);
   const suggestions = [];
