@@ -56,6 +56,30 @@ test("a literal of one emoji and one other character still finds its files", () 
   assert.deepEqual(search(emoji, { patterns: ["ab😀*c"] }).files.map((f) => f.path), ["c.md"]);
 });
 
+test("a pattern that matches a file's path finds the file, listed first", () => {
+  const db = index({
+    "tools/build.py": 'pages = ["hamlet-water.js"]',
+    "web/src/hamlet-water.js": "export const flow = 1;",
+    "notes.md": "unrelated",
+  });
+  const shown = (options) => {
+    const result = search(db, options);
+    return { files: result.files.map((f) => [f.path, f.hits.length]), truncated: result.truncated };
+  };
+  const rows = [
+    ["a file only its path matches comes first, with no lines", { patterns: ["hamlet-water"] },
+      [["web/src/hamlet-water.js", 0], ["tools/build.py", 1]], false],
+    ["a glob that leaves the file out keeps it out", { patterns: ["hamlet-water"], globs: ["tools/**"] },
+      [["tools/build.py", 1]], false],
+    ["with all, each pattern may match in a line or in the path", { patterns: ["hamlet-water", "flow"], all: true },
+      [["web/src/hamlet-water.js", 1]], false],
+    ["a file only its path matches counts toward the limit", { patterns: ["hamlet-water"], limit: 1 },
+      [["web/src/hamlet-water.js", 0]], true],
+    ["a pattern matching no path or line finds nothing", { patterns: ["lighthouse"] }, [], false],
+  ];
+  for (const [name, options, files, truncated] of rows) assert.deepEqual(shown(options), { files, truncated }, name);
+});
+
 test("a glob starting with ! leaves out the files it matches, in search and symbols alike", () => {
   const paths = ["CHANGELOG.md", "src/a.mjs", "src/b.md", "docs/c.md"];
   const db = index(Object.fromEntries(paths.map((path) => [path, "sendDue"])));
