@@ -276,6 +276,10 @@ function startsWithSearchTool(token) {
 }
 
 const NAME_EXPANSION = /\$(\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)/g;
+// `$HOME` or `${HOME}`, which every shell expands to the home folder wherever it stands in a word,
+// so the reading takes it as that folder, the way it takes a leading `~`.
+const HOME_VARIABLE = /^\$(?:HOME(?!\w)|\{HOME\})/;
+const HOME_VARIABLE_ANYWHERE = /\$(?:HOME(?!\w)|\{HOME\})/g;
 // A `$` that starts any other expansion: a positional or special parameter (`"$@"` yields several
 // words), `${...}` with an operator, `$(...)`, `$[...]` arithmetic, or one of zsh's (`"$=name"`
 // splits into words). A `$` before any other character, such as a regex's end anchor
@@ -296,7 +300,7 @@ function readQuoted(command, at) {
   if (end >= command.length) return null;
   const text = command.slice(at + 1, end);
   if (quote === "'") return { text, end };
-  const named = text.replace(NAME_EXPANSION, EXPANSION);
+  const named = text.replace(HOME_VARIABLE_ANYWHERE, () => homedir()).replace(NAME_EXPANSION, EXPANSION);
   if (/`|\\\n/.test(named) || OTHER_EXPANSION.test(named)) return null;
   return { text: named.replace(/\\(["\\])/g, "$1"), end };
 }
@@ -351,6 +355,9 @@ function tokenize(command) {
       word = (word ?? "") + rest[0];
     } else if (word === null && /^~(?=$|[/ \t\n;&|])/.test(rest)) {
       word = homedir();
+    } else if (HOME_VARIABLE.test(rest)) {
+      word = (word ?? "") + homedir();
+      at += HOME_VARIABLE.exec(rest)[0].length - 1;
     } else {
       return null;
     }
