@@ -1,3 +1,6 @@
 # Shell scripts keep LF line endings on every checkout. With CRLF, `sh`
 # cannot run .claude/hooks/run-hook.sh, and every guarded command fails.
 *.sh text eol=lf
+# Setup's record of the last render: GitHub collapses it in diffs, and
+# code-search indexes that skip generated files leave it out.
+.bindwright/pristine.json linguist-generated=true

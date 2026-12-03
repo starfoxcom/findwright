@@ -84,6 +84,64 @@ test("a file opened outside the repo is skipped and the next one inside is score
   rmSync(root, { recursive: true, force: true });
 });
 
+// The session's scored searches as `[{ hit, wanted }]`, from calls written as [id, tool, input, result].
+function scoredOf(root, steps) {
+  const transcript = join(root, "session.jsonl");
+  writeFileSync(transcript, steps.flatMap(([id, name, input, result]) =>
+    result === undefined ? [toolUse(id, name, input)] : [toolUse(id, name, input), toolResult(id, result)]).join("\n"));
+  return scoredSearches(transcript, root).map(({ hit, wanted }) => ({ hit, wanted }));
+}
+
+test("only the first open of a file that already exists scores a search", () => {
+  const root = repoFittedAt(new Date());
+  const file = (name) => join(root, name);
+  const find = (id, answer) => [id, "mcp__findwright__find", { query: "q" }, answer];
+  const cases = [
+    ["a first read is scored", [find("1", "a.mjs\n"), ["2", "Read", { file_path: file("a.mjs") }]],
+      [{ hit: true, wanted: "a.mjs" }]],
+    ["a first edit is scored", [find("1", "b.mjs\n"), ["2", "Edit", { file_path: file("a.mjs") }]],
+      [{ hit: false, wanted: "a.mjs" }]],
+    ["a file already open before the search is not scored", [
+      ["1", "Read", { file_path: file("a.mjs") }], find("2", "b.mjs\n"),
+      ["3", "Edit", { file_path: file("a.mjs") }]], []],
+    ["a written file is not scored", [find("1", "a.mjs\n"), ["2", "Write", { file_path: file("new.mjs") }]], []],
+    ["a written file read back later is not a first open", [
+      ["1", "Write", { file_path: file("new.mjs") }], find("2", "a.mjs\n"),
+      ["3", "Read", { file_path: file("new.mjs") }]], []],
+    ["a re-open is passed over and the next first open is scored", [
+      ["1", "Read", { file_path: file("a.mjs") }], find("2", "b.mjs\n"),
+      ["3", "Edit", { file_path: file("a.mjs") }], ["4", "Read", { file_path: file("b.mjs") }]],
+      [{ hit: true, wanted: "b.mjs" }]],
+  ];
+  for (const [name, steps, expected] of cases) assert.deepEqual(scoredOf(root, steps), expected, name);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("back-to-back searches score once, a hit when any of them named the file", () => {
+  const root = repoFittedAt(new Date());
+  const read = (id) => [id, "Read", { file_path: join(root, "a.mjs") }];
+  const search = (id, answer) => [id, "mcp__findwright__search", { patterns: ["x"] }, answer];
+  const cases = [
+    ["the first search named it", [search("1", "a.mjs\n  3: x"), search("2", "b.mjs\n  9: x"), read("3")], true],
+    ["the last search named it", [search("1", "No matches."), search("2", "a.mjs\n  3: x"), read("3")], true],
+    ["none named it", [search("1", "b.mjs\n  3: x"), search("2", "c.mjs\n  9: x"), read("3")], false],
+    ["a shell call between them keeps the run", [
+      search("1", "a.mjs\n  3: x"), ["2", "Bash", { command: "npm test" }],
+      search("3", "b.mjs\n  9: x"), read("4")], true],
+  ];
+  for (const [name, steps, hit] of cases) assert.deepEqual(scoredOf(root, steps), [{ hit, wanted: "a.mjs" }], name);
+  const shellCalls = (count) => Array.from({ length: count }, (_, i) => [`b${i}`, "Bash", { command: "ls" }]);
+  const searchAfter = (count) =>
+    [search("1", "a.mjs\n  3: x"), ...shellCalls(count), search("2", "b.mjs\n  9: x"), read("3")];
+  const boundary = [
+    ["a search at the eighth call joins the run", searchAfter(7), [{ hit: true, wanted: "a.mjs" }]],
+    ["a search at the ninth call starts a new run", searchAfter(8), [{ hit: false, wanted: "a.mjs" }]],
+    ["an open at the ninth call is not scored", [search("1", "a.mjs\n  3: x"), ...shellCalls(8), read("2")], []],
+  ];
+  for (const [name, steps, expected] of boundary) assert.deepEqual(scoredOf(root, steps), expected, name);
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("assess suggests no include glob for misses recorded outside the repo", () => {
   const root = repoFittedAt(new Date());
   const misses = [outsideFile(root), "../scratch/probe.mjs"].map((wanted) => ({ query: "q", wanted }));
