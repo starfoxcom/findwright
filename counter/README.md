@@ -12,7 +12,7 @@ The design follows Bindwright's review counter, with fields for FindWright's sea
 What the counts mean:
 
 - `sessions`: sessions with at least one scored search.
-- `searches`: scored lookups. A lookup is a run of back-to-back searches that the session followed, within its next few tool calls, by opening an existing project file for the first time. Files it already had open or wrote new score nothing. When a run of regex searches listed every match and left the opened file out, that file holds none of the text, so it scores only when one of the patterns matches the file's path.
+- `searches`: scored lookups. A lookup is a run of back-to-back searches that the session followed, within its next few tool calls, by opening an existing project file for the first time. Files it already had open or wrote new score nothing. A run of regex searches that listed every match and left the opened file out scores nothing when each search either had globs that left the file out or read the file in full, without a pattern matching the file's path, since it was not looking for that file. A file the index does not hold in full, such as a gitignored one, was never read, so it still scores.
 - `hits`: lookups where a search of the run named the file opened, the hit rate FindWright scores on each session.
 - `bytes`: the size of each lookup's answer, from the search that named the file or else the last search of the run, counted up to 65 536 bytes.
 

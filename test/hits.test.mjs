@@ -145,12 +145,38 @@ test("back-to-back searches score once, a hit when any of them named the file", 
   rmSync(root, { recursive: true, force: true });
 });
 
-test("a run of complete regex answers scores a file it named or a pattern names by path", () => {
+test("a run of complete regex answers scores a file it named, could not read, or names by path", () => {
   const root = repoFittedAt(new Date());
-  const read = (id) => [id, "Read", { file_path: join(root, "a.mjs") }];
+  writeFileSync(join(root, "a.mjs"), "export const a = 1;\n");
+  writeFileSync(join(root, "key.mjs"), "const id = \"AKIAABCDEFGHIJKLMNOP\";\n");
+  writeFileSync(join(root, "mask.mjs"), "export const MASK = \"[masked]\";\n");
+  const longName = `${"a".repeat(32)}.mjs`;
+  writeFileSync(join(root, longName), "export const b = 2;\n");
+  execFileSync("git", ["add", "."], { cwd: root });
+  const db = openIndex(root);
+  refresh(db, root);
+  db.close();
+  const read = (id, name = "a.mjs") => [id, "Read", { file_path: join(root, name) }];
   const search = (id, input, answer, failed = false) => [id, "mcp__findwright__search", input, answer, failed];
   const miss = [{ hit: false, wanted: "a.mjs" }];
   const cases = [
+    ["a file the index does not hold is scored",
+      [search("1", { patterns: ["x"] }, "No matches."), read("2", "loose.mjs")], [{ hit: false, wanted: "loose.mjs" }]],
+    ["a file indexed with a secret masked is scored",
+      [search("1", { patterns: ["x"] }, "No matches."), read("2", "key.mjs")], [{ hit: false, wanted: "key.mjs" }]],
+    ["a file that only mentions the mask text is read in full",
+      [search("1", { patterns: ["x"] }, "No matches."), read("2", "mask.mjs")], []],
+    ["a file the search's globs leave out is not scored",
+      [search("1", { patterns: ["x"], globs: ["src/**"] }, "No matches."), read("2")], []],
+    ["a file the index does not hold, left out by the globs, is not scored",
+      [search("1", { patterns: ["x"], globs: ["src/**"] }, "No matches."), read("2", "loose.mjs")], []],
+    ["a search with no recorded answer is scored",
+      [["1", "mcp__findwright__search", { patterns: ["x"] }], read("2")], miss],
+    ["a pattern that runs out of time on the path counts as naming it",
+      [search("1", { patterns: ["^(a+)+$"], ignoreCase: true }, "No matches."), read("2", longName)],
+      [{ hit: false, wanted: longName }]],
+    ["an ignore-case pattern not naming the path is not scored",
+      [search("1", { patterns: ["zzz"], ignoreCase: true }, "No matches."), read("2")], []],
     ["a complete answer of other files is not scored",
       [search("1", { patterns: ["x"] }, "b.mjs\n  3: x"), read("2")], []],
     ["no matches is not scored", [search("1", { patterns: ["x"] }, "No matches."), read("2")], []],

@@ -5,11 +5,13 @@
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { find } from "./find.mjs";
-import { linearRegExp } from "./linear.mjs";
 import { fileIncludes, linesOf } from "./lines.mjs";
 import { absoluteOr, claudeConfigDir } from "./paths.mjs";
-import { checkOwnFolder, configChangedAt, UNREADABLE } from "./store.mjs";
+import { searchBudget, sessionPattern } from "./query.mjs";
+import { maskSecrets } from "./secrets.mjs";
+import { checkOwnFolder, configChangedAt, globFilter, indexPath, UNREADABLE } from "./store.mjs";
 import { estimateSaving, helperTranscripts, mergeGroups, searchGroups } from "./savings.mjs";
 
 const SEARCH_TOOL = /^mcp__findwright__(find|search)$/;
@@ -41,7 +43,8 @@ export function newestTranscript(root) {
   return files.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0] ?? null;
 }
 
-// The session's tool calls in order, each with its result text, whether that result is an error,
+// The session's tool calls in order, each with its result text, whether a result was recorded and
+// whether it is an error,
 // the time it was made (whole epoch milliseconds, or null when the row has no readable timestamp)
 // and the id of the model response that made it. A helper's transcript holds only side-chain rows,
 // so `helper` keeps them.
@@ -71,7 +74,9 @@ function calls(transcript, { helper = false } = {}) {
       }
     }
   }
-  return seq.map((c) => ({ ...c, result: results.get(c.id) ?? "", failed: failed.has(c.id) }));
+  return seq.map((c) => ({
+    ...c, result: results.get(c.id) ?? "", answered: results.has(c.id), failed: failed.has(c.id),
+  }));
 }
 
 // A path relative to the repo that stays inside it: outside one starts with `..`, or is still
@@ -88,28 +93,69 @@ const answered = (text) => new Set(text.split("\n").map((l) => l.trim().split(/\
 
 const queryOf = (search) => search.input.query ?? (search.input.patterns ?? []).join(" | ");
 
-// A regex search names every file that holds its text, unless its answer says it stopped early or
-// the call failed.
+// A regex search names every file it read that holds its text, unless no answer was recorded, the
+// call failed or the answer says it stopped early.
 const isCompleteRegexAnswer = (search) =>
-  search.name === REGEX_TOOL && !search.failed && !CUT_SHORT.test(search.result);
+  search.name === REGEX_TOOL && search.answered && !search.failed && !CUT_SHORT.test(search.result);
 
-function patternNamesPath(pattern, ignoreCase, path) {
-  const flags = ignoreCase ? "i" : "";
-  try {
-    return (linearRegExp(pattern, flags) ?? new RegExp(pattern, flags)).test(path);
-  } catch {
-    return false;
-  }
+const listOf = (value) => (Array.isArray(value) ? value.map(String) : []);
+
+// Whether a search's globs let it read `path`.
+const covers = (search, path) => globFilter(listOf(search.input.globs))(path);
+
+// How long the patterns of one lookup may take on the opened file's path.
+const PATH_MATCH_MS = 200;
+
+// Whether a pattern of the search may match `path`, run the way `search` runs it: on the linear
+// engine where it can, otherwise under a deadline, so a transcript's pattern cannot stall the
+// close. A pattern that fails or runs out of time might match, so it counts as matching.
+function mayNamePath(search, path) {
+  const budget = searchBudget(PATH_MATCH_MS);
+  return listOf(search.input.patterns).some((pattern) => {
+    try {
+      return sessionPattern(pattern, search.input.ignoreCase === true).matchLines([path], budget).length > 0;
+    } catch {
+      return true;
+    }
+  });
 }
 
-// Whether the run was a lookup of `wanted`. A `find` asks where something is, so the next open is
-// what it looked for. A run of complete regex answers that left the file out has shown the file
-// holds none of its text, so the run asked something else unless a pattern names the file's path.
-function lookedFor(run, wanted) {
-  if (!run.every(isCompleteRegexAnswer)) return true;
+/**
+ * Whether the index of `root` holds the full text of a file, as a function of its repo path, with
+ * `close` to release the index. The index opens read-only on the first question. A file it does
+ * not hold, a file holding a secret the index stores masked, and any index or file that cannot be
+ * read answer false.
+ */
+function fullTextReader(root) {
+  let db;
+  const holdsFullText = (path) => {
+    try {
+      db ??= new DatabaseSync(indexPath(root), { readOnly: true });
+      if (!db.prepare("SELECT 1 FROM body WHERE path = ?").get(path)) return false;
+      const text = readFileSync(join(root, path), "utf8");
+      return maskSecrets(text) === text;
+    } catch {
+      return false;
+    }
+  };
+  return { holdsFullText, close: () => db?.close() };
+}
+
+// Whether one search shows it was not looking for `wanted`. A complete regex answer does when its
+// globs leave the file out, since the session chose to look elsewhere, or when it read the file in
+// full and left it out, which shows the file holds none of its text, unless a pattern names the
+// file's path. A file the index does not hold in full was never read, so it shows nothing.
+function rulesOut(search, wanted, holdsFullText) {
+  if (!isCompleteRegexAnswer(search)) return false;
+  if (!covers(search, wanted)) return true;
+  return !mayNamePath(search, wanted) && holdsFullText(wanted);
+}
+
+// Whether the run was a lookup of `wanted`: a `find` asks where something is, so the next open is
+// what it looked for, and so does any run that named the file or that not every search rules out.
+function lookedFor(run, wanted, holdsFullText) {
   if (run.some((search) => answered(search.result).has(wanted))) return true;
-  return run.some((search) => (search.input.patterns ?? [])
-    .some((pattern) => patternNamesPath(String(pattern), search.input.ignoreCase === true, wanted)));
+  return !run.every((search) => rulesOut(search, wanted, holdsFullText));
 }
 
 // One lookup: the run of searches that ended in the first open of `wanted`, scored once by one
@@ -135,17 +181,26 @@ function scoreRun(run, wanted, open) {
  * lookup is a run of searches, each within WINDOW calls of the last, scored by the first open of
  * an existing repo file that follows: a hit when any search of the run named it. A file the
  * session already opened or wrote scores nothing, and neither does a file that a run of complete
- * regex answers left out and did not look for (`lookedFor`). `at` is when the run started (null without a timestamp);
- * `bytes` is the UTF-8 size of the answer that scored it, capped at ANSWER_BYTES; `tool` is the
- * kind of search that answer came from, `find` or `search`; `from` and `to` are the ids of the
- * responses that started the run and opened the file.
+ * regex answers read in full, left out and did not look for (`lookedFor`). `at` is when the run
+ * started (null without a timestamp); `bytes` is the UTF-8 size of the answer that scored it,
+ * capped at ANSWER_BYTES; `tool` is the kind of search that answer came from, `find` or `search`;
+ * `from` and `to` are the ids of the responses that started the run and opened the file.
  */
 export function scoredSearches(transcript, root, { helper = false } = {}) {
+  const index = fullTextReader(root);
+  try {
+    return scoreCalls(calls(transcript, { helper }), root, index.holdsFullText);
+  } finally {
+    index.close();
+  }
+}
+
+function scoreCalls(sessionCalls, root, holdsFullText) {
   const out = [];
   const opened = new Set();
   let run = [];
   let callsSinceSearch = 0;
-  for (const call of calls(transcript, { helper })) {
+  for (const call of sessionCalls) {
     // Every call, a search included, past WINDOW calls after the run's last search ends the run.
     if (run.length && ++callsSinceSearch > WINDOW) run = [];
     if (SEARCH_TOOL.test(call.name)) {
@@ -159,7 +214,7 @@ export function scoredSearches(transcript, root, { helper = false } = {}) {
     const isFirstOpen = SCORED_OPENS.has(call.name) && !opened.has(path);
     opened.add(path);
     if (!run.length || !isFirstOpen) continue;
-    if (lookedFor(run, path)) out.push(scoreRun(run, path, call));
+    if (lookedFor(run, path, holdsFullText)) out.push(scoreRun(run, path, call));
     run = [];
   }
   return out;
