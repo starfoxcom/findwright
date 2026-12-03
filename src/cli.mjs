@@ -16,6 +16,7 @@
 //   findwright counts status|share on|share off|project <kind>|send   (opt-in usage counts)
 //   findwright model               (download the meaning model, check its pinned SHA-256, load it)
 //   findwright try <rules.json>    (what draft rules would name, without writing the config)
+//   findwright repos [add|remove <folder>]   (the catalog of other repos a search may name)
 // Runs from the repo root (or any folder inside it).
 
 import { gitRoot, openIndex, readConfig, refresh } from "./store.mjs";
@@ -28,6 +29,7 @@ import { ensureModel, loadModel, MODEL } from "./embed.mjs";
 import { runHome } from "./home.mjs";
 import { readFileSync } from "node:fs";
 import { tryRules } from "./trial.mjs";
+import { addFolder, catalogFolders, catalogRepos, removeFolder } from "./repos.mjs";
 import { followPlugin, helperFolder, installedVersion, modelStep, pinAt, pluginPin, recordFollow }
   from "./follow.mjs";
 
@@ -56,6 +58,15 @@ function printSearch(result) {
     }
   }
   if (result.truncated) console.log("(more matches; narrow the search)");
+}
+
+function printRepos([action, folder]) {
+  if ((action === "add" || action === "remove") && folder) {
+    (action === "add" ? addFolder : removeFolder)(folder);
+  } else if (action !== undefined) {
+    throw new Error("Usage: findwright repos [add|remove <folder>]");
+  }
+  console.log(JSON.stringify({ folders: catalogFolders(), repos: catalogRepos() }, null, 1));
 }
 
 function printHome(action) {
@@ -143,6 +154,7 @@ async function main() {
   if (command === "counts") return printCounts(rest);
   // The meaning model lives outside any repo too: setup installs it with this command.
   if (command === "model") return installModel();
+  if (command === "repos") return printRepos(rest);
   if (command === "follow") {
     const plugin = rest.indexOf("--plugin");
     return printFollow(rest.includes("--record"), plugin === -1 ? undefined : rest[plugin + 1]);

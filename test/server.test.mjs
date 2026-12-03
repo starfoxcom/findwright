@@ -2,7 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -125,6 +127,34 @@ test("a call with a bad argument names it and never opens the index", () => {
   assert.deepEqual(readdirSync(join(repo, ".findwright")), ["config.json"], "no index was built");
   const [nullOptional] = callTools(repo, [["symbols", { query: "x", kind: null, globs: null }]]);
   assert.equal(nullOptional.isError, undefined, "a null optional argument counts as left out");
+});
+
+test("a search names another repo from the catalog and answers from that repo's index", () => {
+  const parent = mkdtempSync(join(tmpdir(), "findwright-repos-"));
+  const [here, there, bare] = ["here", "there", "bare"].map((name) => join(parent, name));
+  for (const repo of [here, there, bare]) {
+    mkdirSync(repo);
+    spawnSync("git", ["init", "-q"], { cwd: repo });
+  }
+  for (const repo of [here, there]) {
+    mkdirSync(join(repo, ".findwright"));
+    writeFileSync(join(repo, ".findwright", "config.json"), JSON.stringify({ rules: [] }));
+  }
+  writeFileSync(join(there, "notes.txt"), "the needle is here\n");
+  spawnSync("git", ["add", "notes.txt"], { cwd: there });
+  const home = mkdtempSync(join(tmpdir(), "findwright-home-"));
+  writeFileSync(join(home, "repos.json"), JSON.stringify({ folders: [parent] }));
+  const input = [{ patterns: ["needle"], repo: "there" }, { patterns: ["needle"], repo: "bare" }]
+    .map((args, i) => JSON.stringify({ jsonrpc: "2.0", id: i + 1, method: "tools/call",
+      params: { name: "search", arguments: args } })).join("\n") + "\n";
+  const run = spawnSync(process.execPath, [server],
+    { input, encoding: "utf8", timeout: 30_000, env: { ...env, FINDWRIGHT_HOME: home, FINDWRIGHT_ROOT: here } });
+  const [found, refused] = run.stdout.trim().split("\n").map((line) => JSON.parse(line).result);
+  assert.match(found.content[0].text, /^In there at .*there; its paths are relative to that folder\.$/);
+  assert.match(found.content[1].text, /^notes\.txt\n {2}1: the needle is here/);
+  assert.equal(refused.isError, true, "a repo without FindWright is not in the catalog");
+  assert.match(refused.content[0].text, /No catalogued repo named bare; the repos are here, there\./);
+  assert.equal(existsSync(join(here, ".findwright", "index.db")), false, "the session's own index stays unopened");
 });
 
 test("a server whose helper was replaced under it says so in every answer", async () => {

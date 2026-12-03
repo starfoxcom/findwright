@@ -3,7 +3,7 @@
 // Every tool call first brings the index level with the working tree.
 
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { checkOwnFolder, gitRoot, globFilter, hasRules, openIndex, readConfig, refresh } from "./store.mjs";
@@ -14,6 +14,7 @@ import { meaningModel } from "./meaning.mjs";
 import { failureToReport, sendDue } from "./counts.mjs";
 import { followNotice, isInstalledHelper, pluginPin, takeFollowResult } from "./follow.mjs";
 import { refreshGuidance } from "./guidance.mjs";
+import { repoNamed } from "./repos.mjs";
 
 const PACKAGE_FILE = new URL("../package.json", import.meta.url);
 const VERSION = JSON.parse(readFileSync(PACKAGE_FILE, "utf8")).version;
@@ -24,6 +25,12 @@ const root = process.env.FINDWRIGHT_ROOT ?? gitRoot();
 let db = null;
 
 const text = (value) => ({ content: [{ type: "text", text: value }] });
+const repo = {
+  type: "string",
+  description: "Search another repo instead of this one: its folder name in FindWright's catalog of repos, "
+    + "which `findwright repos add <folder>` fills. The answer's first line names the repo's folder, "
+    + "and its paths are relative to it.",
+};
 const globs = { type: "array", items: { type: "string" }, description: "Path globs (`page/**`, `*.md`); any file when empty. A glob starting with `!` leaves out the files it matches (`!CHANGELOG.md`); with only `!` globs, every other file is kept." };
 
 const TOOLS = {
@@ -35,10 +42,11 @@ const TOOLS = {
         query: { type: "string" },
         globs,
         limit: { type: "number", description: "Most files to return (default 12)." },
+        repo,
       },
       required: ["query"],
     },
-    run: async (args) => {
+    run: async (args, db) => {
       const keep = globFilter(args.globs ?? []);
       const model = meaningModel(db);
       if (model.error) return { ...text(model.error), isError: true };
@@ -58,29 +66,30 @@ const TOOLS = {
         context: { type: "number", description: "Lines of context around each hit." },
         all: { type: "boolean", description: "Only files that match every pattern somewhere." },
         limit: { type: "number", description: "Most hits to return (default 200)." },
+        repo,
       },
       required: ["patterns"],
     },
-    run: (args) => text(formatSearch(search(db, args))),
+    run: (args, db) => text(formatSearch(search(db, args))),
   },
   symbols: {
     description: "Find symbols by name (a regex or a substring): whatever the project's rules name, such as functions, classes, headings, config keys, tests and text keys.",
     inputSchema: {
       type: "object",
-      properties: { query: { type: "string" }, kind: { type: "string" }, globs, limit: { type: "number" } },
+      properties: { query: { type: "string" }, kind: { type: "string" }, globs, limit: { type: "number" }, repo },
       required: ["query"],
     },
-    run: (args) => text(symbols(db, args).map((s) => `${s.path}:${s.line}-${s.end_line}  ${s.kind} ${s.name}`).join("\n") || "No symbol matches."),
+    run: (args, db) => text(symbols(db, args).map((s) => `${s.path}:${s.line}-${s.end_line}  ${s.kind} ${s.name}`).join("\n") || "No symbol matches."),
   },
   outline: {
     description: "A file's symbols with their line ranges, to read only the part you need.",
-    inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
-    run: (args) => text(outline(db, args.path).map((s) => `${s.line}-${s.end_line}  ${s.kind} ${s.name}`).join("\n") || "No symbols in that file."),
+    inputSchema: { type: "object", properties: { path: { type: "string" }, repo }, required: ["path"] },
+    run: (args, db) => text(outline(db, args.path).map((s) => `${s.line}-${s.end_line}  ${s.kind} ${s.name}`).join("\n") || "No symbols in that file."),
   },
   coverage: {
     description: "What the index covers: files per type (extension), and the files no rule found a symbol in.",
     inputSchema: { type: "object", properties: {} },
-    run: () => text(JSON.stringify(coverage(db), null, 1)),
+    run: (args, db) => text(JSON.stringify(coverage(db), null, 1)),
   },
 };
 
@@ -151,16 +160,38 @@ async function answer(message) {
     }
     checkArguments(name, TOOLS[name].inputSchema, params.arguments ?? {});
     const args = Object.fromEntries(Object.entries(params.arguments ?? {}).filter(([, value]) => value != null));
-    if (!root) throw new Error("FindWright works inside a git repository; this folder is not in one.");
-    sendCountsIfDue();
-    db ??= openIndex(root);
-    refresh(db, root, readConfig(root));
-    const result = await TOOLS[name].run(args);
-    const notice = staleNotice();
-    return notice ? { ...result, content: [...text(notice).content, ...result.content] } : result;
+    const { repo: repoName, ...toolArgs } = args;
+    const target = repoName === undefined ? ownIndex() : catalogIndex(repoName);
+    refresh(target.db, target.root, readConfig(target.root));
+    const result = await TOOLS[name].run(toolArgs, target.db);
+    const where = target.name && `In ${target.name} at ${target.root}; its paths are relative to that folder.`;
+    const head = [staleNotice(), where].filter(Boolean).flatMap((notice) => text(notice).content);
+    return head.length ? { ...result, content: [...head, ...result.content] } : result;
   }
   if (id === undefined) return undefined;
   throw new Error(`Unknown method ${method}`);
+}
+
+// The session's own repo, its index opened on the first tool call.
+function ownIndex() {
+  if (!root) throw new Error("FindWright works inside a git repository; this folder is not in one.");
+  sendCountsIfDue();
+  db ??= openIndex(root);
+  return { root, db };
+}
+
+// Each catalogued repo's own index, opened on its first search and kept open, so a search there
+// updates that repo's index the way a search from inside it would.
+const otherIndexes = new Map();
+
+function catalogIndex(name) {
+  const { root: repoRoot, name: repoName } = repoNamed(name);
+  if (root && realpathSync.native(repoRoot) === realpathSync.native(root)) return ownIndex();
+  if (process.env.FINDWRIGHT_DB) {
+    throw new Error("`repo` needs each repo's own index, and FINDWRIGHT_DB names one file for all.");
+  }
+  if (!otherIndexes.has(repoRoot)) otherIndexes.set(repoRoot, openIndex(repoRoot));
+  return { root: repoRoot, db: otherIndexes.get(repoRoot), name: repoName };
 }
 
 // A helper updated under a running server leaves this process on the code it started with
