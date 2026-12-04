@@ -88,8 +88,9 @@ escalate:
 
 # Paths that always get a review, whatever their file type, on top of the
 # gate's own (.github/scripts/, .github/review-guide.md, any .claude/
-# folder, any CLAUDE.md): globs as for escalate.paths. Without this, a PR
-# of only Markdown, images or fonts passes without a review.
+# folder, any CLAUDE.md, AGENTS.md or REVIEW.md): globs as for
+# escalate.paths. Without this, a PR of only Markdown, images or fonts
+# passes without a review.
 triage:
   always_review:
 

@@ -15,6 +15,8 @@ Planning only. Create no branches and change no files in this turn, apart from t
 - `.bindwright/handoff.md`, if it exists: the last session's pointers in this checkout. Read it first, then the issues it names; where they disagree, the issues win.
 - `.bindwright/session-steps.md` if it exists: its "Extra start steps" run after the git checks below.
 
+For the files above that may be missing, first see which exist with a listing that cannot fail, such as `ls -a .bindwright/`, then read each one that does in its own call. A read of a missing file ends in an error, and chained with other reads it marks the whole call as failed, which looks like a broken start.
+
 If the focus is unclear from the user's message or the current branch, ask before reading further.
 
 ## 2. Check git
