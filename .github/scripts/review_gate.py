@@ -682,15 +682,22 @@ def _compiles(name, value):
 
 
 HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+# Bindwright's bind record stores the template text of every bound file, which
+# a project's own patterns match, so its lines stay out of the pattern scan;
+# `escalate.paths` can still name it.
+BIND_RECORD = ".bindwright/pristine.json"
 
 
 def added_lines(diff):
     """The lines a unified diff adds, read hunk by hunk with the counts in
     each `@@` header, so an added line that starts with `++` (`++i;`) is never
-    taken for a `+++` file header."""
-    added, old, new = [], 0, 0
+    taken for a `+++` file header. Lines of the bind record are left out."""
+    added, old, new, path = [], 0, 0, None
     for line in diff.split("\n"):
         if old <= 0 and new <= 0:
+            if line.startswith("+++ "):
+                name = line[4:].rstrip("\r")
+                path = name[2:] if name.startswith("b/") else name
             m = HUNK.match(line)
             if m:
                 old, new = int(m.group(1) or 1), int(m.group(2) or 1)
@@ -698,7 +705,8 @@ def added_lines(diff):
         if line.startswith("+"):
             # One trailing CR is the file's CRLF ending, dropped so a
             # `$`-anchored pattern still matches; a CR inside the line stays.
-            added.append(line[1:-1] if line.endswith("\r") else line[1:])
+            if path != BIND_RECORD:
+                added.append(line[1:-1] if line.endswith("\r") else line[1:])
             new -= 1
         elif line.startswith("-"):
             old -= 1
