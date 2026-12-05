@@ -684,14 +684,18 @@ def _compiles(name, value):
 HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 # Bindwright's bind record stores the template text of every bound file, which
 # a project's own patterns match, so its lines stay out of the pattern scan;
-# `escalate.paths` can still name it.
+# `escalate.paths` can still name it. Under `diff.noprefix` a file at
+# `b/.bindwright/pristine.json` writes the record's own header, so a PR that
+# changes that path gets every line scanned.
 BIND_RECORD = ".bindwright/pristine.json"
 
 
-def added_lines(diff):
+def added_lines(diff, paths=()):
     """The lines a unified diff adds, read hunk by hunk with the counts in
     each `@@` header, so an added line that starts with `++` (`++i;`) is never
-    taken for a `+++` file header. Lines of the bind record are left out."""
+    taken for a `+++` file header. Lines of the bind record are left out,
+    unless the changed `paths` hold a file whose header could pass for it."""
+    skipped = None if "b/" + BIND_RECORD in paths else BIND_RECORD
     added, old, new, path = [], 0, 0, None
     for line in diff.split("\n"):
         if old <= 0 and new <= 0:
@@ -705,7 +709,7 @@ def added_lines(diff):
         if line.startswith("+"):
             # One trailing CR is the file's CRLF ending, dropped so a
             # `$`-anchored pattern still matches; a CR inside the line stays.
-            if path != BIND_RECORD:
+            if path != skipped:
                 added.append(line[1:-1] if line.endswith("\r") else line[1:])
             new -= 1
         elif line.startswith("-"):
@@ -781,7 +785,7 @@ def run(argv):
         # newline="": a carriage return inside an added line must stay in it,
         # not split it into a line with no "+" that the hunk walk skips.
         with open(args[1], encoding="utf-8", errors="replace", newline="") as fh:
-            added = added_lines(fh.read())
+            added = added_lines(fh.read(), paths)
         return escalate(paths, added, values)
     raise GateError("Usage: see the top of .github/scripts/review_gate.py")
 
