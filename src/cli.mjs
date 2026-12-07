@@ -12,7 +12,7 @@
 //   findwright home status|install-hook|remove-hook   (the search hook in Claude Code's settings)
 //   findwright home auto-update on|off   (Claude Code's auto-update for the wrights marketplace)
 //   findwright home install-guidance|remove-guidance   (the agent guidance in Claude Code's rules)
-//   findwright follow [--plugin <folder>]   (bring the helper to the release the plugin pins)
+//   findwright follow [--plugin <folder>]   (install the helper release the plugin pins, then its model)
 //   findwright counts status|share on|share off|project <kind>|send   (opt-in usage counts)
 //   findwright model               (download the meaning model, check its pinned SHA-256, load it)
 //   findwright try <rules.json>    (what draft rules would name, without writing the config)
@@ -30,8 +30,7 @@ import { runHome } from "./home.mjs";
 import { readFileSync } from "node:fs";
 import { tryRules } from "./trial.mjs";
 import { addFolder, catalogFolders, catalogRepos, removeFolder } from "./repos.mjs";
-import { followPlugin, helperFolder, installedVersion, modelStep, pinAt, pluginPin, recordFollow }
-  from "./follow.mjs";
+import { followPlugin, helperFolder, installedVersion, modelStep, pinAt, pluginPin } from "./follow.mjs";
 
 function parse(argv) {
   const opts = { positional: [], globs: [], ignoreCase: false, context: 0, all: false };
@@ -104,11 +103,12 @@ async function installModel() {
 }
 
 // Brings the installed helper to the release the installed plugin pins, or the plugin in
-// `pluginRoot` when setup names one, then fetches the model the new helper pins. Prints
-// `{"from", "to"}`, the same with `"error"` when it failed and the old helper stayed, or
-// `{"current", "pinned"}` when nothing was due. With `record`, as the server runs it, the result is
-// also saved for the next session's start notice.
-async function printFollow(record, pluginRoot) {
+// `pluginRoot` when setup names one, then runs the helper's model step, which fetches the model it
+// pins. The model step runs on every run, the helper current included, so a fetch an earlier run
+// left unfinished completes. Prints `{"from", "to"}` once installed or `{"current", "pinned"}` when
+// nothing was due, each with `"model"` or `"modelError"`, or `{"from", "to", "error"}` when the
+// install failed and the old helper stayed.
+async function printFollow(pluginRoot) {
   const helper = helperFolder();
   const current = installedVersion(helper);
   const pin = pluginRoot ? pinAt(pluginRoot) : pluginPin();
@@ -120,16 +120,17 @@ async function printFollow(record, pluginRoot) {
     return;
   }
   const result = await followPlugin({ pin, ownVersion: current, helper });
-  if (!result) {
-    // Read again, since another run may have installed the pinned version meanwhile.
-    console.log(JSON.stringify({ current: installedVersion(helper), pinned: pin?.version ?? null }));
+  if (result?.error) {
+    console.log(JSON.stringify(result));
+    process.exitCode = 1;
     return;
   }
-  const model = result.error ? null : await modelStep(helper);
-  const outcome = model?.error ? { ...result, modelError: model.error } : result;
-  if (record) recordFollow(outcome);
-  console.log(JSON.stringify(outcome));
-  if (outcome.error || outcome.modelError) process.exitCode = 1;
+  // Read again, since another run may have installed the pinned version meanwhile.
+  const installed = result ?? { current: installedVersion(helper), pinned: pin?.version ?? null };
+  const model = await modelStep(helper);
+  console.log(JSON.stringify(model.error ? { ...installed, modelError: model.error }
+    : { ...installed, model: model.model }));
+  if (model.error) process.exitCode = 1;
 }
 
 // The draft rules in `file`: a list of rules, or a config whose `rules` holds them.
@@ -157,7 +158,7 @@ async function main() {
   if (command === "repos") return printRepos(rest);
   if (command === "follow") {
     const plugin = rest.indexOf("--plugin");
-    return printFollow(rest.includes("--record"), plugin === -1 ? undefined : rest[plugin + 1]);
+    return printFollow(plugin === -1 ? undefined : rest[plugin + 1]);
   }
   const root = gitRoot();
   if (!root) throw new Error("findwright runs inside a git repository");

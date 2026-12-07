@@ -1,8 +1,9 @@
-// The helper follows its plugin. Each plugin version pins one helper release by its SHA-256 in its
-// helper.json; when the installed plugin pins another version than the helper installed, that
-// release is downloaded, checked and installed into a staging folder of its own, then swapped in.
-// A failed or interrupted install leaves the installed helper as it was. Runs at once each stage in
-// a folder of their own, and the swap itself runs under a lock, so only one run moves folders.
+// Installs the helper release the plugin pins. Each plugin version pins one helper release by its
+// SHA-256 in its helper.json; setup and /findwright:update download that release, check it, install
+// it into a staging folder of its own and swap it in. Nothing else installs the helper: a server
+// that finds its helper behind the plugin only says so. A failed or interrupted install leaves the
+// installed helper as it was. Runs at once each stage in a folder of their own, and the swap itself
+// runs under a lock, so only one run moves folders.
 
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -24,7 +25,7 @@ const SWAP_LOCK = ".swap-lock.sqlite";
 const SQLITE_BUSY = 5;
 const SWAP_WAIT_MS = 10_000;
 
-const resultFile = (env) => join(findwrightHome(env), "follow.json");
+const noticeFile = (env) => join(findwrightHome(env), "behind-notice.json");
 const installedEntry = (folder, ...parts) => join(folder, "node_modules", "findwright", ...parts);
 
 /** The folder setup installs the helper into: `<FindWright home>/helper`. */
@@ -238,7 +239,7 @@ function clearStaging(helper) {
  * Brings the helper to the version `pin` names: `{ from, to }` once this run installed it,
  * `{ from, to, error }` when the download or the install failed (the old helper stays), or null when
  * there was nothing to do, another run having installed it included. Only the run that installed it
- * reports it, so that run alone goes on to the model step and the notice.
+ * reports it.
  */
 export async function followPlugin({ pin, ownVersion, helper, fetchRelease = fetch, install = installRelease }) {
   if (!pin || pin.version === ownVersion) return null;
@@ -283,34 +284,26 @@ export function modelStep(helper) {
   });
 }
 
-/** Saves a follow's result for the next session's start notice. */
-export function recordFollow(result, env = process.env) {
-  mkdirSync(findwrightHome(env), { recursive: true });
-  writeFileSync(resultFile(env), JSON.stringify(result));
-}
-
-/** The result a follow saved, removed once read so one session start reports it; null when none. */
-export function takeFollowResult(env = process.env) {
+// The day the behind notice was last given, or null when it never was or its file cannot be read.
+function noticeGivenOn(env) {
   try {
-    const result = JSON.parse(readFileSync(resultFile(env), "utf8"));
-    removeQuietly(resultFile(env));
-    return result;
+    return JSON.parse(readFileSync(noticeFile(env), "utf8")).givenOn ?? null;
   } catch {
     return null;
   }
 }
 
-/** The line the session's start notice carries about a follow, or undefined when there is none. */
-export function followNotice(result) {
-  if (![result?.from, result?.to].every((version) => PLAIN_VERSION.test(String(version)))) return undefined;
-  const updated = `Tell the user in one line: FindWright's helper updated itself from ${result.from} to `
-    + `${result.to} to match the plugin`;
-  if (!result.error && result.modelError) {
-    return `${updated}, but the meaning model it pins could not be fetched (${result.modelError}), so find `
-      + "fails until /findwright:update fetches it.";
-  }
-  if (!result.error) return `${updated}.`;
-  return `Tell the user in one line: FindWright's helper is still ${result.from}, behind the plugin's `
-    + `${result.to}, since its update failed (${result.error}); it tries again at the next session start, `
-    + "and /findwright:update tries now.";
+/**
+ * The session's start notice for a helper at another version than the one `pin` names, once a day:
+ * the first call on a day marks it given, so later calls that day return undefined, as do calls with
+ * no pin or with the helper at the pinned version. It only reports; /findwright:update installs.
+ */
+export function behindNotice(pin, ownVersion, env = process.env, now = Date.now()) {
+  if (!pin || pin.version === ownVersion) return undefined;
+  const today = new Date(now).toLocaleDateString("en-CA");
+  if (noticeGivenOn(env) === today) return undefined;
+  mkdirSync(findwrightHome(env), { recursive: true });
+  writeFileSync(noticeFile(env), JSON.stringify({ givenOn: today }));
+  return `Tell the user in one line: FindWright's helper is ${ownVersion}, but the plugin pins `
+    + `${pin.version}; /findwright:update installs the pinned release.`;
 }
