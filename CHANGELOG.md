@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- FindWright's helper now installs only when you run `/findwright:setup` or `/findwright:update`. When the plugin updated, the search server used to download the helper the new plugin pins at session start and install it without asking. Now it only reports: a session that starts with the helper behind the plugin says so once a day and names `/findwright:update`, which installs the release. The install itself is unchanged, pinned by version and checked against its SHA-256, and every setup or update run now runs the meaning model step and reports it, also when the helper is current, so a model download cut short finishes at the next run. The plugin directory accepts no plugin that downloads and swaps in code after its review, so this keeps FindWright listable ([#246](https://github.com/starfoxcom/findwright/issues/246)).
+
 ## [2.7.0] - 2026-12-03
 
 ### Added

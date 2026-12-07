@@ -195,10 +195,44 @@ test("a session started after a failed counts send is told once a day", () => {
   assert.equal(instructionsAt(repo, home), undefined, "a second session the same day");
 });
 
-test("a follow the last session's server ran is reported once at the next session start", () => {
+// A helper at `version` where setup installs it under `home`, running this checkout's code.
+function installedHelper(home, version) {
+  const helper = join(home, "helper", "node_modules", "findwright");
+  cpSync(fileURLToPath(new URL("../src", import.meta.url)), join(helper, "src"), { recursive: true });
+  writeFileSync(join(helper, "package.json"), JSON.stringify({ name: "findwright", version, type: "module" }));
+  return helper;
+}
+
+// A Claude Code config folder whose installed FindWright plugin pins the helper at `version`.
+function configPinning(version) {
+  const config = mkdtempSync(join(tmpdir(), "findwright-config-"));
+  const plugin = join(config, "plugins", "cache", "findwright");
+  mkdirSync(plugin, { recursive: true });
+  writeFileSync(join(plugin, "helper.json"), JSON.stringify({ version, node: { file: `findwright-${version}.tgz`,
+    url: `https://github.com/starfoxcom/findwright/releases/download/v${version}/findwright-${version}.tgz`,
+    sha256: "0".repeat(64) } }));
+  writeFileSync(join(config, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2,
+    plugins: { "findwright@wrights": [{ scope: "user", installPath: plugin }] } }));
+  return config;
+}
+
+test("a server behind the plugin's pin downloads nothing and names /findwright:update once a day", async () => {
   const home = mkdtempSync(join(tmpdir(), "findwright-home-"));
-  writeFileSync(join(home, "follow.json"), JSON.stringify({ from: "2.1.0", to: "2.2.0" }));
+  const helper = installedHelper(home, "2.1.0");
   const repo = fittedRepo({ rules: [] });
-  assert.match(instructionsAt(repo, home), /helper updated itself from 2\.1\.0 to 2\.2\.0/);
-  assert.equal(instructionsAt(repo, home), undefined, "the second session start says nothing more");
+  const serverEnv = { ...env, FINDWRIGHT_HOME: home, FINDWRIGHT_ROOT: repo,
+    CLAUDE_CONFIG_DIR: configPinning("99.0.0") };
+  const instructions = () => {
+    const input = `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })}\n`;
+    const run = spawnSync(process.execPath, [join(helper, "src", "server.mjs")],
+      { input, encoding: "utf8", timeout: 10_000, env: serverEnv });
+    return JSON.parse(run.stdout.trim()).result.instructions;
+  };
+  assert.match(instructions(), /helper is 2\.1\.0, but the plugin pins 99\.0\.0; \/findwright:update installs/);
+  // Long enough for a background install to have made its staging folder or saved its result.
+  await sleep(2000);
+  assert.deepEqual(readdirSync(join(home, "helper")), ["node_modules"], "no staging folder or swap lock");
+  assert.equal(JSON.parse(readFileSync(join(helper, "package.json"), "utf8")).version, "2.1.0");
+  assert.equal(existsSync(join(home, "follow.json")), false, "no install result was saved");
+  assert.equal(instructions(), undefined, "a second session start the same day");
 });

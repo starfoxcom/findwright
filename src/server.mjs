@@ -12,7 +12,7 @@ import { coverage, outline, PATH_ONLY_NOTE, search, symbols } from "./query.mjs"
 import { find } from "./find.mjs";
 import { meaningModel } from "./meaning.mjs";
 import { failureToReport, sendDue } from "./counts.mjs";
-import { followNotice, isInstalledHelper, pluginPin, takeFollowResult } from "./follow.mjs";
+import { behindNotice, isInstalledHelper, pluginPin } from "./follow.mjs";
 import { refreshGuidance } from "./guidance.mjs";
 import { repoNamed } from "./repos.mjs";
 
@@ -144,7 +144,7 @@ function checkArguments(tool, schema, args) {
 async function answer(message) {
   const { id, method, params } = message;
   if (method === "initialize") {
-    const instructions = [followNotice(takeFollowResult()), fitNotice(), countsNotice()]
+    const instructions = [helperNotice(), fitNotice(), countsNotice()]
       .filter(Boolean).join("\n") || undefined;
     return { protocolVersion: params?.protocolVersion ?? "2025-06-18", capabilities: { tools: {} },
       serverInfo: { name: "findwright", version: VERSION }, ...(instructions && { instructions }) };
@@ -236,29 +236,22 @@ function sendCountsIfDue() {
 }
 sendCountsIfDue();
 
-// When the installed plugin pins another helper release than this one, a detached child installs
-// it, so a slow download never delays the session; the next session's start notice says how it went.
-function followIfDue() {
-  try {
-    if (!isInstalledHelper(fileURLToPath(import.meta.url))) return;
-    const pin = pluginPin();
-    if (!pin || pin.version === VERSION) return;
-  } catch {
-    return;
-  }
-  const cli = fileURLToPath(new URL("./cli.mjs", import.meta.url));
-  const child = spawn(process.execPath, [cli, "follow", "--record"],
-    { detached: true, stdio: "ignore", windowsHide: true });
-  child.on("error", () => {});
-  child.unref();
-}
-followIfDue();
-
-// Guidance setup wrote takes this helper's text at start, so a helper that updated itself brings its own.
+// Guidance setup wrote takes this helper's text at start, so a helper an update installed brings its own.
 try {
   if (isInstalledHelper(fileURLToPath(import.meta.url))) refreshGuidance();
 } catch {
   // A rules folder that cannot be written leaves the old guidance and the server unaffected.
+}
+
+// The session-start notice, once a day, while the installed plugin pins another release than the
+// helper this server runs from. The server never installs it; /findwright:update does.
+function helperNotice() {
+  try {
+    if (!isInstalledHelper(fileURLToPath(import.meta.url))) return undefined;
+    return behindNotice(pluginPin(), VERSION);
+  } catch {
+    return undefined;
+  }
 }
 
 // The session-start notice, once a day, while this repo's last counts send failed. The server's
