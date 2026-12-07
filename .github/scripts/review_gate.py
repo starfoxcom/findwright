@@ -695,7 +695,7 @@ def added_lines(diff, paths=()):
     each `@@` header, so an added line that starts with `++` (`++i;`) is never
     taken for a `+++` file header. Lines of the bind record are left out,
     unless the changed `paths` hold a file whose header could pass for it."""
-    skipped = None if "b/" + BIND_RECORD in paths else BIND_RECORD
+    skips_record = "b/" + BIND_RECORD not in paths
     added, old, new, path = [], 0, 0, None
     for line in diff.split("\n"):
         if old <= 0 and new <= 0:
@@ -709,7 +709,7 @@ def added_lines(diff, paths=()):
         if line.startswith("+"):
             # One trailing CR is the file's CRLF ending, dropped so a
             # `$`-anchored pattern still matches; a CR inside the line stays.
-            if path != skipped:
+            if not (skips_record and path == BIND_RECORD):
                 added.append(line[1:-1] if line.endswith("\r") else line[1:])
             new -= 1
         elif line.startswith("-"):
