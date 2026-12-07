@@ -21,7 +21,7 @@ Change nothing in this step; it only reads.
 
 ## 2. The plan
 
-When everything is in place, say so in one line, with the helper's version, and go on to step 9.
+When everything is in place, say so in one line, with the helper's version, run step 4, which with a helper installed also checks the meaning model, and go on to step 9.
 
 Otherwise, show one plan in plain words, in two groups, with what is already in place named in one line after them:
 
@@ -48,13 +48,14 @@ Only when step 1 found Node missing, too old, on 23, or behind on security fixes
 
 ## 4. The helper
 
-Only when step 1 found it missing or at another version than the plugin's. Say in one line that the helper is being installed (or updated to <version>), then install exactly the release `<plugin>/helper.json` names under `node`, which the plugin pins by its SHA-256.
+Setup and `/findwright:update` are the only steps that install the helper: the search server never does, and only says at session start, once a day, that the helper is behind the plugin. Install exactly the release `<plugin>/helper.json` names under `node`, which the plugin pins by its SHA-256. When step 1 found the helper missing or at another version than the plugin's, say in one line that it is being installed (or updated to <version>).
 
-**With a helper already installed,** run `node "<helper>/src/cli.mjs" follow --plugin "<plugin>"` instead of the steps below. It downloads the release into a staging folder of its own, checks it, installs it there and swaps it in under the lock the helper's own update at session start takes, so two sessions never install over each other, then fetches the meaning model the new helper pins. It prints one line of JSON:
+**With a helper already installed,** run `node "<helper>/src/cli.mjs" follow --plugin "<plugin>"` instead of the steps below, also when the helper is at the plugin's version, without the line about installing, since every run also runs the meaning model step, so a model download an earlier run left unfinished completes. When the versions differ, it downloads the release into a staging folder of its own, checks it, installs it there and swaps it in under a lock, so two sessions never install over each other. Then it fetches the meaning model the helper pins. It prints one line of JSON:
 
 - `{"from", "to"}`: installed.
+- `{"current", "pinned"}`: nothing was due, as when the helper was current or another session installed it a moment ago. When `current` is still not the plugin's version, the helper predates `--plugin` and read its pin elsewhere: use the steps below.
+- Either of those carries `"model"` once the meaning model is in place, or `"modelError"` when it could not be fetched: show that message and handle it as step 5 handles an error. With neither, the helper predates this answer: run step 5.
 - `{"from", "to", "error"}`: it failed and the old helper stays. When the error says another update kept the helper locked, another session is installing it: run the same command again 30 seconds later. Any other error is a failure, handled by the rule below.
-- `{"current", "pinned"}`: nothing was due, as when another session installed it a moment ago. When `current` is still not the plugin's version, the helper predates `--plugin` and read its pin elsewhere: use the steps below.
 
 **Without one,** follow the steps. When any of them fails, delete `<download>`, show the failing command's last lines, say what failed, and that setup runs again once online when it could not reach the network, then stop, since the rest needs the helper:
 
@@ -66,7 +67,7 @@ Then read the version again: when it still is not the plugin's, the install fail
 
 ## 5. The meaning model
 
-Run `node "<helper>/src/cli.mjs" model`, saying in one line that it downloads 32 MB from Hugging Face when the model is not there yet. It checks each file against the SHA-256 the helper pins, loads it, and prints `{"model": ..., "folder": ...}`. On `{"error": ...}`, show the message, say that setup runs again once online when the download could not reach the network, and stop: the model is part of FindWright, like the helper, and find refuses to answer without it rather than quietly rank worse.
+Only when step 4 installed a first helper with its steps, or its answer carried neither `model` nor `modelError`; otherwise step 4 already ran it. Run `node "<helper>/src/cli.mjs" model`, saying in one line that it downloads 32 MB from Hugging Face when the model is not there yet. It checks each file against the SHA-256 the helper pins, loads it, and prints `{"model": ..., "folder": ...}`. On `{"error": ...}`, show the message, say that setup runs again once online when the download could not reach the network, and stop: the model is part of FindWright, like the helper, and find refuses to answer without it rather than quietly rank worse.
 
 ## 6. Register it with Claude Code
 
@@ -100,7 +101,7 @@ Save it from the repo root with `node "<helper>/src/cli.mjs" counts project <kin
 
 ## 10. Updates
 
-FindWright keeps itself current. Claude Code's auto-update for the marketplace moves the plugin. When a session starts with a plugin that pins another helper, the search server installs that release in the background, checked against its SHA-256, then fetches the meaning model it pins; the next session runs the new helper and is told in one line that it happened, or why it could not, in which case the old helper keeps working.
+Claude Code's auto-update for the marketplace moves the plugin. The helper moves only when the user runs `/findwright:setup` or `/findwright:update`, which install the release the new plugin pins, checked against its SHA-256, and fetch the meaning model it pins. Until then the old helper keeps working, and a session that starts with the helper behind the plugin is told so once a day.
 
 Only when this plugin came from the wrights marketplace (`<plugin>` sits under `plugins/cache/wrights/`), by the `autoUpdate` that `home status` prints now that the helper is in:
 
