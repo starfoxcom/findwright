@@ -6,7 +6,9 @@ import { spawn } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { checkOwnFolder, gitRoot, globFilter, hasRules, openIndex, readConfig, refresh } from "./store.mjs";
+import {
+  checkOwnFolder, gitRoot, globFilter, hasRules, openIndex, readConfig, refresh, withTextIndexRepair,
+} from "./store.mjs";
 import { DEFAULT_GOAL, fellShort, history, sinceFit } from "./hits.mjs";
 import { coverage, outline, PATH_ONLY_NOTE, search, symbols } from "./query.mjs";
 import { find } from "./find.mjs";
@@ -162,8 +164,10 @@ async function answer(message) {
     const args = Object.fromEntries(Object.entries(params.arguments ?? {}).filter(([, value]) => value != null));
     const { repo: repoName, ...toolArgs } = args;
     const target = repoName === undefined ? ownIndex() : catalogIndex(repoName);
-    refresh(target.db, target.root, readConfig(target.root));
-    const result = await TOOLS[name].run(toolArgs, target.db);
+    const result = await withTextIndexRepair(target.db, async () => {
+      refresh(target.db, target.root, readConfig(target.root));
+      return TOOLS[name].run(toolArgs, target.db);
+    });
     const where = target.name && `In ${target.name} at ${target.root}; its paths are relative to that folder.`;
     const head = [staleNotice(), where].filter(Boolean).flatMap((notice) => text(notice).content);
     return head.length ? { ...result, content: [...head, ...result.content] } : result;
