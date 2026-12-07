@@ -178,6 +178,7 @@ function oldIndex() {
   const { root, db } = indexedRepo();
   db.exec("PRAGMA secure_delete = OFF; INSERT INTO body(body, rank) VALUES ('secure-delete', 0);");
   db.exec("DELETE FROM body WHERE path = 'notes.txt'");
+  db.exec("DELETE FROM settings WHERE key = 'zeroes-freed-text'");
   db.close();
   writeFileSync(join(root, "notes.txt"), "now clean\n");
   return root;
