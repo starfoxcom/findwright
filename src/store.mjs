@@ -50,8 +50,9 @@ function createSchema(db) {
   }
 }
 
-// Runs inside a refresh's write transaction. FTS5's own secure-delete mode damages the full-text index after many small transactions, so it
-// stays off: PRAGMA secure_delete zeroes the text a delete frees, and the purge in wipeFreedText
+// Runs inside a refresh's write transaction. FTS5's own secure-delete mode damages the full-text
+// index after many small transactions, so it stays off: PRAGMA secure_delete zeroes the text a
+// delete frees, and the purge in wipeFreedText
 // drops the index entries of deleted text. An index from a copy that zeroed neither is marked for
 // one full wipe.
 function settleDeletes(db) {
@@ -111,6 +112,24 @@ function repairOnce(db) {
   }
 }
 
+// Merges the full-text segments and, with `clearMark`, clears the purge mark, in one write
+// transaction: a refresh in another process that marks a purge due then lands either before the
+// merge, which drops its entries, or after the mark is cleared, which leaves its mark set.
+function mergeSegments(db, clearMark) {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec("INSERT INTO body(body) VALUES ('optimize')");
+    if (clearMark) {
+      db.exec("DELETE FROM settings WHERE key = 'purge-due'");
+      db.prepare("INSERT OR REPLACE INTO settings VALUES ('purged-at', ?)").run(String(Date.now()));
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 // Leaves no copy of dropped text in the index's files: after a refresh that wrote, once the last purge is
 // PURGE_EVERY_MS old, the full-text segments are merged, which drops the entries of deleted text; an index
 // marked for a full wipe also has its file rewritten; and a log that holds page images is emptied into
@@ -122,12 +141,8 @@ function wipeFreedText(db) {
   const purge = purgeIsDue(db);
   if (!pending && !purge && !logHoldsPages(db)) return;
   try {
-    if (pending || purge) db.exec("INSERT INTO body(body) VALUES ('optimize')");
+    if (pending || purge) mergeSegments(db, purge);
     if (pending) db.exec("VACUUM");
-    if (purge) {
-      db.exec("DELETE FROM settings WHERE key = 'purge-due'");
-      db.prepare("INSERT OR REPLACE INTO settings VALUES ('purged-at', ?)").run(String(Date.now()));
-    }
     if (checkpoint(db) && pending) {
       db.exec("DELETE FROM settings WHERE key = 'needs-wipe'");
       checkpoint(db);
