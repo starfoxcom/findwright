@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-07
+
+### Changed
+- FindWright's helper now installs only when you run `/findwright:setup` or `/findwright:update`. When the plugin updated, the search server used to download the helper the new plugin pins at session start and install it without asking. Now it only reports: a session that starts with the helper behind the plugin says so once a day and names `/findwright:update`, which installs the release. The install itself is unchanged, pinned by version and checked against its SHA-256, and every setup or update run now runs the meaning model step and reports it, also when the helper is current, so a model download cut short finishes at the next run. The plugin directory accepts no plugin that downloads and swaps in code after its review, so this keeps FindWright listable ([#246](https://github.com/starfoxcom/findwright/issues/246)).
+
+### Fixed
+- Searches no longer fail with `fts5: missing row ... from content table`, and an index damaged that way repairs itself. SQLite's FTS5 secure-delete mode, which FindWright turned on so a deleted file's words left the index at once, damages the full-text index after many small refreshes. It is now off: the stored text a delete frees is still zeroed at once, and the index entries of deleted text are purged by the first refresh at least 10 minutes after the last purge. Each new FindWright version checks the index once and rebuilds a damaged one, and a search that meets the damage rebuilds the index and answers ([#248](https://github.com/starfoxcom/findwright/issues/248)).
+
 ## [2.7.0] - 2026-12-03
 
 ### Added

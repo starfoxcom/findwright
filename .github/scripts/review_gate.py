@@ -85,14 +85,15 @@ NEVER = re.compile(r"^\.github/workflows/claude-code-review\.yml$")
 # library could run in the gate; .github/review-guide.md, the project's part
 # of both review prompts; and a .claude/ folder at any depth and any
 # CLAUDE.md, CLAUDE.local.md or AGENTS.md, the instructions and skills both review tiers
-# load (Claude Code reads a subfolder's when it reads files there). A project
+# load (Claude Code reads a subfolder's when it reads files there), and any
+# REVIEW.md, the instructions a local or hosted Claude review follows. A project
 # adds its own paths with `triage.always_review` in the gate settings. Matched
 # in any case, as a case-insensitive checkout would place the file. Anything
 # else gets a review: scripts, config, lockfiles, an SVG, which can carry
 # script, and a .gitattributes or .lfsconfig.
 SKIPPABLE = re.compile(r"\.(md|png|jpe?g|gif|webp|ico|ttf|otf|woff2?)$", re.I)
 ALWAYS_REVIEWED = re.compile(r"^\.github/scripts/|^\.github/review-guide\.md$|(^|/)\.claude/"
-                             r"|(^|/)(CLAUDE(\.local)?|AGENTS)\.md$", re.I)
+                             r"|(^|/)(CLAUDE(\.local)?|AGENTS|REVIEW)\.md$", re.I)
 
 # The files API stops at 3,000 entries: a listing that long may be cut short.
 LISTING_CAP = 3000
@@ -681,15 +682,26 @@ def _compiles(name, value):
 
 
 HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+# Bindwright's bind record stores the template text of every bound file, which
+# a project's own patterns match, so its lines stay out of the pattern scan;
+# `escalate.paths` can still name it. Under `diff.noprefix` a file at
+# `b/.bindwright/pristine.json` writes the record's own header, so a PR that
+# changes that path gets every line scanned.
+BIND_RECORD = ".bindwright/pristine.json"
 
 
-def added_lines(diff):
+def added_lines(diff, paths=()):
     """The lines a unified diff adds, read hunk by hunk with the counts in
     each `@@` header, so an added line that starts with `++` (`++i;`) is never
-    taken for a `+++` file header."""
-    added, old, new = [], 0, 0
+    taken for a `+++` file header. Lines of the bind record are left out,
+    unless the changed `paths` hold a file whose header could pass for it."""
+    skipped = None if "b/" + BIND_RECORD in paths else BIND_RECORD
+    added, old, new, path = [], 0, 0, None
     for line in diff.split("\n"):
         if old <= 0 and new <= 0:
+            if line.startswith("+++ "):
+                name = line[4:].rstrip("\r")
+                path = name[2:] if name.startswith("b/") else name
             m = HUNK.match(line)
             if m:
                 old, new = int(m.group(1) or 1), int(m.group(2) or 1)
@@ -697,7 +709,8 @@ def added_lines(diff):
         if line.startswith("+"):
             # One trailing CR is the file's CRLF ending, dropped so a
             # `$`-anchored pattern still matches; a CR inside the line stays.
-            added.append(line[1:-1] if line.endswith("\r") else line[1:])
+            if path != skipped:
+                added.append(line[1:-1] if line.endswith("\r") else line[1:])
             new -= 1
         elif line.startswith("-"):
             old -= 1
@@ -772,7 +785,7 @@ def run(argv):
         # newline="": a carriage return inside an added line must stay in it,
         # not split it into a line with no "+" that the hunk walk skips.
         with open(args[1], encoding="utf-8", errors="replace", newline="") as fh:
-            added = added_lines(fh.read())
+            added = added_lines(fh.read(), paths)
         return escalate(paths, added, values)
     raise GateError("Usage: see the top of .github/scripts/review_gate.py")
 

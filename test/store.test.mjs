@@ -1,10 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkOwnFolder, globToRegExp, listFiles, normalConfig, openIndex, refresh } from "../src/store.mjs";
+import {
+  checkOwnFolder, globToRegExp, listFiles, normalConfig, openIndex, refresh, withTextIndexRepair,
+} from "../src/store.mjs";
 
 test("globs match paths the way their syntax says", () => {
   const cases = [
@@ -149,6 +152,59 @@ test("an index a newer copy built is refused, and one an older copy built is reb
   assert.match(db.prepare("SELECT value FROM settings WHERE key = 'extraction'").get().value, /999\.0\.0/);
   stamp("0.0.1");
   assert.equal(refresh(db, root, normalConfig({})).reindexed, 1);
+  db.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+// A repo of a few files indexed once, then its full-text index damaged the way SQLite's FTS5
+// secure-delete mode leaves it: index entries for a row whose stored text is gone.
+function damagedIndex() {
+  const root = repo();
+  for (let i = 0; i < 5; i++) writeFileSync(join(root, `f${i}.txt`), `alpha line ${i}\n`.repeat(20));
+  const db = openIndex(root);
+  refresh(db, root);
+  // Node opens SQLite in defensive mode, which keeps FTS5's own tables read-only.
+  const raw = new DatabaseSync(join(root, ".findwright", "index.db"), { defensive: false });
+  raw.exec("DELETE FROM body_content WHERE id = (SELECT min(id) FROM body_content)");
+  raw.close();
+  const isWhole = () => {
+    try {
+      db.exec("INSERT INTO body(body) VALUES ('integrity-check')");
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  assert.equal(isWhole(), false, "the fixture is damaged");
+  return { root, db, isWhole };
+}
+
+test("a damaged full-text index is rebuilt by the next refresh of a new copy", () => {
+  const { root, db, isWhole } = damagedIndex();
+  db.exec("DELETE FROM settings WHERE key = 'checked-with'");
+  refresh(db, root);
+  assert.equal(isWhole(), true);
+  db.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("a search that meets a damaged full-text index rebuilds it and answers", async () => {
+  const { root, db, isWhole } = damagedIndex();
+  const search = () => db.prepare("SELECT path FROM body WHERE body MATCH ?").all("alpha");
+  const rows = await withTextIndexRepair(db, search);
+  assert.equal(rows.length, 4);
+  assert.equal(isWhole(), true);
+  db.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("FTS5 secure-delete, which damages the index under many small refreshes, is turned off", () => {
+  const root = repo();
+  writeFileSync(join(root, "a.txt"), "alpha\n");
+  const db = openIndex(root);
+  db.exec("INSERT INTO body(body, rank) VALUES ('secure-delete', 1)");
+  refresh(db, root);
+  assert.notEqual(db.prepare("SELECT v FROM body_config WHERE k = 'secure-delete'").get()?.v, 1);
   db.close();
   rmSync(root, { recursive: true, force: true });
 });

@@ -50,29 +50,99 @@ function createSchema(db) {
   }
 }
 
-// With secure-delete, dropping a file removes its words from the full-text index at once, and the
-// secure_delete pragma zeroes the pages that held its text. Runs inside a refresh's write transaction.
-// An index built without it may still hold text it freed, so it is marked for one full wipe.
-function ensureSecureDelete(db) {
-  if (db.prepare("SELECT v FROM body_config WHERE k = 'secure-delete'").get()?.v === 1) return;
+// Runs inside a refresh's write transaction. FTS5's own secure-delete mode damages the full-text
+// index after many small transactions, so it stays off: PRAGMA secure_delete zeroes the text a
+// delete frees, and the purge in wipeFreedText
+// drops the index entries of deleted text. An index from a copy that zeroed neither is marked for
+// one full wipe.
+function settleDeletes(db) {
+  const ftsSecureDelete = db.prepare("SELECT v FROM body_config WHERE k = 'secure-delete'").get()?.v;
+  if (ftsSecureDelete === 1) db.exec("INSERT INTO body(body, rank) VALUES ('secure-delete', 0)");
+  if (db.prepare("SELECT 1 FROM settings WHERE key = 'zeroes-freed-text'").get()) return;
+  db.exec("INSERT OR REPLACE INTO settings VALUES ('zeroes-freed-text', '1')");
   const holdsText = db.prepare("SELECT 1 FROM files LIMIT 1").get();
-  db.exec("INSERT INTO body(body, rank) VALUES ('secure-delete', 1)");
-  if (holdsText) db.exec("INSERT OR REPLACE INTO settings VALUES ('needs-wipe', '1')");
+  if (holdsText && ftsSecureDelete !== 1) db.exec("INSERT OR REPLACE INTO settings VALUES ('needs-wipe', '1')");
 }
 
-// Leaves no copy of dropped text in the index's files: an index marked for a full wipe has its
-// full-text segments merged and the file rewritten, and a log that holds page images is emptied into
-// the file. Both marks live in the index's files, so whatever one process leaves undone (blocked by
+// How often at most the index entries of deleted text are purged: a full merge of the
+// full-text index, about a second on a large repo.
+const PURGE_EVERY_MS = 10 * 60_000;
+
+function purgeIsDue(db) {
+  if (!db.prepare("SELECT 1 FROM settings WHERE key = 'purge-due'").get()) return false;
+  const last = Number(db.prepare("SELECT value FROM settings WHERE key = 'purged-at'").get()?.value ?? 0);
+  return Date.now() - last >= PURGE_EVERY_MS;
+}
+
+const CORRUPT_TEXT_INDEX = /fts5: (missing row|checksum mismatch)|database disk image is malformed/;
+
+/** Whether `error` says the full-text index is damaged, which rebuildTextIndex repairs. */
+export const isCorruptTextIndex = (error) => CORRUPT_TEXT_INDEX.test(String(error?.message));
+
+/** Rebuilds the full-text index from the stored text. */
+export function rebuildTextIndex(db) {
+  db.exec("INSERT INTO body(body) VALUES ('rebuild')");
+}
+
+/** Runs `work`, and once more after a rebuild when it meets a damaged full-text index. */
+export async function withTextIndexRepair(db, work) {
+  try {
+    return await work();
+  } catch (error) {
+    if (!isCorruptTextIndex(error)) throw error;
+    rebuildTextIndex(db);
+    return work();
+  }
+}
+
+// Checks the full-text index once per copy of FindWright and rebuilds it when damaged, as an
+// index written while FTS5 secure-delete was on may be. Another process writing leaves it for later.
+function repairOnce(db) {
+  if (db.prepare("SELECT value FROM settings WHERE key = 'checked-with'").get()?.value === ENGINE) return;
+  try {
+    try {
+      db.exec("INSERT INTO body(body) VALUES ('integrity-check')");
+    } catch (error) {
+      if (!isCorruptTextIndex(error)) throw error;
+      rebuildTextIndex(db);
+    }
+    db.prepare("INSERT OR REPLACE INTO settings VALUES ('checked-with', ?)").run(ENGINE);
+  } catch (error) {
+    if (!/locked|busy/i.test(String(error.message))) throw error;
+  }
+}
+
+// Merges the full-text segments and, with `clearMark`, clears the purge mark, in one write
+// transaction: a refresh in another process that marks a purge due then lands either before the
+// merge, which drops its entries, or after the mark is cleared, which leaves its mark set.
+function mergeSegments(db, clearMark) {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec("INSERT INTO body(body) VALUES ('optimize')");
+    if (clearMark) {
+      db.exec("DELETE FROM settings WHERE key = 'purge-due'");
+      db.prepare("INSERT OR REPLACE INTO settings VALUES ('purged-at', ?)").run(String(Date.now()));
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+// Leaves no copy of dropped text in the index's files: after a refresh that wrote, once the last purge is
+// PURGE_EVERY_MS old, the full-text segments are merged, which drops the entries of deleted text; an index
+// marked for a full wipe also has its file rewritten; and a log that holds page images is emptied into
+// the file. The marks live in the index's files, so whatever one process leaves undone (blocked by
 // a reader, or cut short by an exit) the next refresh in any process finishes, and the full wipe
 // counts as done only once the log is empty.
 function wipeFreedText(db) {
   const pending = db.prepare("SELECT 1 FROM settings WHERE key = 'needs-wipe'").get();
-  if (!pending && !logHoldsPages(db)) return;
+  const purge = purgeIsDue(db);
+  if (!pending && !purge && !logHoldsPages(db)) return;
   try {
-    if (pending) {
-      db.exec("INSERT INTO body(body) VALUES ('optimize')");
-      db.exec("VACUUM");
-    }
+    if (pending || purge) mergeSegments(db, purge);
+    if (pending) db.exec("VACUUM");
     if (checkpoint(db) && pending) {
       db.exec("DELETE FROM settings WHERE key = 'needs-wipe'");
       checkpoint(db);
@@ -363,6 +433,7 @@ export function refresh(db, root, config = readConfig(root)) {
   }
   const removed = [...known.keys()].filter((path) => !seen.has(path));
   const result = { changed: changed.length, reindexed: 0, removed: removed.length, files: seen.size };
+  repairOnce(db);
   // A refresh that finds nothing new writes nothing, so it takes no write lock.
   if (sameExtraction && !changed.length && !removed.length) {
     wipeFreedText(db);
@@ -375,9 +446,10 @@ export function refresh(db, root, config = readConfig(root)) {
     return refresh(db, root, config);
   }
   try {
-    ensureSecureDelete(db);
+    settleDeletes(db);
     for (const path of removed) dropFile(db, path);
     for (const { path, stat } of changed) indexFile(db, root, path, stat, config);
+    db.exec("INSERT OR REPLACE INTO settings VALUES ('purge-due', '1')");
     if (!sameExtraction) {
       result.reindexed = reindexOthers(db, root, new Set(changed.map((c) => c.path)), config);
       db.prepare("INSERT OR REPLACE INTO settings VALUES ('extraction', ?)").run(extraction);

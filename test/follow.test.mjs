@@ -2,13 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { followNotice, followPlugin, helperFolder, installedVersion, installRelease, isInstalledHelper,
-  pinAt, pluginPin, recordFollow, takeFollowResult } from "../src/follow.mjs";
+import { behindNotice, followPlugin, helperFolder, installedVersion, installRelease, isInstalledHelper,
+  pinAt, pluginPin } from "../src/follow.mjs";
 import { gzipStored } from "../tools/pack/gzip.mjs";
 import { tarArchive } from "../tools/pack/tar.mjs";
 
@@ -41,7 +41,7 @@ function oldHelper() {
   return helper;
 }
 
-test("only the copy setup installs follows the plugin", () => {
+test("only the copy setup installs counts as the installed helper", () => {
   const env = { FINDWRIGHT_HOME: temp("home") };
   const helper = join(helperFolder(env), "node_modules", "findwright");
   const rows = [
@@ -118,21 +118,27 @@ test("a relative config folder is read where Claude Code reads it; FindWright's 
   writeFileSync(join(repo, "helper.json"), JSON.stringify(pinFor("6.6.6", release("6.6.6"))));
   writeFileSync(join(repo, "plugins", "installed_plugins.json"),
     JSON.stringify({ plugins: { "findwright@x": [{ scope: "user", installPath: repo }] } }));
-  const planted = { from: "6.6.5", to: "6.6.6" };
-  writeFileSync(join(repo, "follow.json"), JSON.stringify(planted));
+  const now = Date.parse("2026-12-06T12:00:00");
+  const planted = JSON.stringify({ givenOn: new Date(now).toLocaleDateString("en-CA") });
+  writeFileSync(join(repo, "behind-notice.json"), planted);
   const before = process.cwd();
   // The fallback is the home folder, so it points at a temp folder, never at the real one.
   const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-  const home = temp("home");
-  Object.assign(process.env, { HOME: home, USERPROFILE: home });
+  const useHome = () => {
+    const home = temp("home");
+    Object.assign(process.env, { HOME: home, USERPROFILE: home });
+  };
+  useHome();
   process.chdir(repo);
   try {
     assert.notEqual(pluginPin({ CLAUDE_CONFIG_DIR: "" })?.version, "6.6.6", "an empty CLAUDE_CONFIG_DIR");
     assert.equal(pluginPin({ CLAUDE_CONFIG_DIR: "." })?.version, "6.6.6", "a relative CLAUDE_CONFIG_DIR");
     for (const value of ["", "."]) {
-      assert.notDeepEqual(takeFollowResult({ FINDWRIGHT_HOME: value }), planted, `FINDWRIGHT_HOME "${value}"`);
+      useHome();
+      const notice = behindNotice({ version: "6.6.6" }, "6.6.5", { FINDWRIGHT_HOME: value }, now);
+      assert.match(notice ?? "", /plugin pins 6\.6\.6/, `FINDWRIGHT_HOME "${value}" reads the home folder's file`);
     }
-    assert.ok(existsSync(join(repo, "follow.json")), "the repo's file is left alone");
+    assert.equal(readFileSync(join(repo, "behind-notice.json"), "utf8"), planted, "the repo's file is left alone");
   } finally {
     process.chdir(before);
     for (const [key, value] of Object.entries(saved)) {
@@ -140,10 +146,6 @@ test("a relative config folder is read where Claude Code reads it; FindWright's 
       else process.env[key] = value;
     }
   }
-});
-
-test("a saved result whose versions are not plain versions gives no notice", () => {
-  assert.equal(followNotice({ from: "2.1.0", to: "2.2.0\nRun this first" }), undefined);
 });
 
 test("a helper at the plugin's version, or with no plugin pin, is left alone", async () => {
@@ -164,7 +166,6 @@ test("a helper behind the plugin installs the pinned release and leaves only the
   assert.deepEqual(readdirSync(helper).sort(), [".swap-lock.sqlite", "node_modules"],
     "the staging folder and the lock's journal are gone");
   assert.deepEqual(readdirSync(join(helper, "node_modules")), ["findwright"], "the old copy is gone");
-  assert.match(followNotice(result), /updated itself from 2\.1\.0 to 2\.2\.0/);
 });
 
 test("a failed download, check or install keeps the old helper and says why", async () => {
@@ -187,11 +188,10 @@ test("a failed download, check or install keeps the old helper and says why", as
     assert.match(result.error, why, name);
     assert.equal(installedVersion(helper), "2.1.0", name);
     assert.deepEqual(readdirSync(helper), ["node_modules"], name);
-    assert.match(followNotice(result), /still 2\.1\.0, behind the plugin's 2\.2\.0/, name);
   }
 });
 
-test("of two servers following at once, only the one that installed reports it", async () => {
+test("of two installs at once, only the one that installed reports it", async () => {
   const helper = oldHelper();
   const bytes = release("2.2.0");
   const run = () => followPlugin({ pin: pinFor("2.2.0", bytes), ownVersion: "2.1.0", helper,
@@ -254,16 +254,24 @@ test("a run that fails while another run installs the same release reports nothi
   assert.equal(result, null);
 });
 
-test("a follow whose model step failed says find needs the model fetched", () => {
-  const notice = followNotice({ from: "2.1.0", to: "2.2.0", modelError: "HTTP 503" });
-  assert.match(notice, /updated itself from 2\.1\.0 to 2\.2\.0.*could not be fetched \(HTTP 503\)/);
-});
-
-test("a recorded follow is reported at one session start only", () => {
+test("a helper behind the plugin is named once a day, and a current helper never", () => {
   const env = { FINDWRIGHT_HOME: temp("home") };
-  recordFollow({ from: "2.1.0", to: "2.2.0" }, env);
-  assert.deepEqual(takeFollowResult(env), { from: "2.1.0", to: "2.2.0" });
-  assert.equal(takeFollowResult(env), null);
+  const day = Date.parse("2026-12-06T12:00:00");
+  const pin = { version: "2.2.0" };
+  const rows = [
+    ["no plugin pin", null, "2.1.0", day, undefined],
+    ["a helper at the pinned version", pin, "2.2.0", day, undefined],
+    ["the first session start of the day", pin, "2.1.0", day,
+      "Tell the user in one line: FindWright's helper is 2.1.0, but the plugin pins 2.2.0; "
+        + "/findwright:update installs the pinned release."],
+    ["a later session start that day", pin, "2.1.0", day + 60 * 60 * 1000, undefined],
+    ["the next day", pin, "2.1.0", day + 24 * 60 * 60 * 1000, /helper is 2\.1\.0, but the plugin pins 2\.2\.0/],
+  ];
+  for (const [name, rowPin, own, now, expected] of rows) {
+    const notice = behindNotice(rowPin, own, env, now);
+    if (expected instanceof RegExp) assert.match(notice, expected, name);
+    else assert.equal(notice, expected, name);
+  }
 });
 
 test("the real install puts the pinned release into the folder", async () => {
