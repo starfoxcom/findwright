@@ -22,10 +22,21 @@ command behind a wrapper (`env`, `sudo`, `xargs`) is checked too. Options are
 read as getopt reads them (`-am <message>`, `--head=<branch>`). `gh release
 create` is measured at the version's tag when it exists, else at `--target`. A
 version, commit or branch built at run time (`git tag $NEXT`, `--target=$BRANCH`) is out of
-reach, so that release is not checked. The parser is a requirement, not an option: when it
-cannot read the command (no helper or Node, a command it cannot parse, out of time), a command
-that may make a release is blocked with what to install. The check refusing or failing to run
-blocks the command with the reason.
+reach, so that release is not checked. A release in another repo is that repo's to check, read
+in one shape only: a Bash command whose text is nothing but `git` commands joined by `&&` or
+`;`, each with a `-C` naming a folder of another git repo, runs unread. Its words must be plain:
+printable ASCII, unquoted characters from a short allow-list, and quoted text with no `"` or `\`
+and nothing Bash expands, so no variable (`GIT_DIR=...` would point git back at this repo),
+wrapper or loop can sit in it, and no word after the first may start another git or gh command
+(`git -C <other> bisect run git tag ...`). That folder must be one literal absolute path with
+no `.` or `..` part, with a drive on Windows; in Git Bash a drive path (`/c/...`) is read as its
+drive. PowerShell keeps the check, since the words it hands a native program can split
+differently from the ones it parsed. A `cd` is never read as a move, since the parser's flat
+list cannot show a subshell, a pipeline or a function it sits in. Another worktree of this repo
+is this repo, since it shares the tags; a submodule is a repo of its own. The parser is a
+requirement, not an option: when it cannot read the command (no helper or Node, a command it
+cannot parse, out of time), a command that may make a release is blocked with what to install.
+The check refusing or failing to run blocks the command with the reason.
 """
 
 import json
@@ -69,6 +80,8 @@ RELEASE_BRANCH = re.compile(r"release/(.+)")
 GIT_GLOBAL_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
                     "--config-env", "--attr-source", "--super-prefix"}
 GH_GROUP_VALUE = {"-R", "--repo"}
+# git's options that point git itself at another folder.
+GIT_TREE_OPTIONS = ("--git-dir", "--work-tree")
 TAG_VALUE = {"-m", "--message", "-F", "--file", "-u", "--local-user", "--cleanup",
              "--sort", "--format", "--contains", "--no-contains", "--merged", "--no-merged",
              "--points-at", "--trailer"}
@@ -83,6 +96,11 @@ PR_VALUE = {"-t", "--title", "-b", "--body", "-F", "--body-file", "-B", "--base"
 TEXT_TOOLS = {"echo", "printf", "write-output", "write-host", "awk", "gawk", "mawk", "grep", "egrep",
               "fgrep", "rg", "sed", "sort", "cut", "tr", "uniq", "head", "tail", "wc", "jq", "column",
               "paste", "join", "select-string", "sls", "findstr"}
+# A word of a plain Bash command: unquoted characters from a short allow-list, and quoted text
+# holding nothing Bash expands and no `"` or `\`, the two characters a Windows program's command
+# line gives a meaning of their own when Git Bash passes the word on. Each alternative takes one
+# character or one whole quoted run, so a text that is not plain fails in linear time.
+PLAIN_WORD = r"""(?:[A-Za-z0-9_./:=+-]|'[^'"\\]*'|"[^"$`\\!]*")+"""
 # The hook's entry in .claude/settings.json stops it at 30 s; every step shares what is left of
 # this budget, so the hook gives its own reason before that.
 HOOK_SECONDS = 27
@@ -323,6 +341,24 @@ def git_subcommand(words):
     return rest
 
 
+def git_folder(words):
+    """The folder `git -C` points git at: "" when none, None when it cannot be read."""
+    if program(words) != "git":
+        return ""
+    target, index = "", 1
+    while index < len(words) and isinstance(words[index], str) and words[index].startswith("-"):
+        word = words[index]
+        if word.partition("=")[0] in GIT_TREE_OPTIONS or word == "-C" and target:
+            return None
+        if word == "-C":
+            value = words[index + 1] if index + 1 < len(words) else None
+            if not isinstance(value, str):
+                return None
+            target = value
+        index += 2 if word in GIT_GLOBAL_VALUE else 1
+    return target
+
+
 def release_from_git(words):
     """(version, ref) when the words create a git tag, else None."""
     rest = git_subcommand(words)
@@ -474,9 +510,77 @@ def refusal(command, shell, project):
         return f"Blocked: this command may make a release, and {OUT_OF_TIME}"
 
 
-def read_and_check(command, shell, project):
+def literal_folder(target):
+    """The folder an absolute path names as Bash reads it, or None. Not placed: a relative
+    path, a `.` or `..` part (Bash reads those against its logical path, git against the disk),
+    on Windows a path without a drive, and in Git Bash a path from `/` that is no drive."""
+    if os.name == "nt" and target.startswith("/"):
+        match = re.fullmatch(r"/([A-Za-z])(/.*)?", target)
+        if not match:
+            return None
+        target = f"{match.group(1)}:{match.group(2) or '/'}"
+    parts = re.split(r"[\\/]", target)
+    has_drive = os.name != "nt" or bool(os.path.splitdrive(target)[0])
+    is_plain = os.path.isabs(target) and has_drive and "." not in parts and ".." not in parts
+    return target if is_plain else None
+
+
+def same_folder(first, second):
+    """Whether two existing folders are one, by path or by the file system's own identity, as for
+    another letter case on a disk that ignores case; two that cannot be compared count as one."""
+    try:
+        return first == second or os.path.samefile(first, second)
+    except OSError:
+        return True
+
+
+def shared_git_dir(folder):
+    """The git folder every worktree of the repo holding `folder` shares, resolved, or None."""
+    found = git_output(folder, "rev-parse", "--git-common-dir") if os.path.isdir(folder) else ""
+    return real_path(os.path.join(folder, found)) if found else None
+
+
+def other_repo(folder, top):
+    """Whether git places `folder` in a repo other than the one at `top`: its worktrees count as
+    the same repo, since they share its tags; a submodule is a repo of its own."""
+    theirs = shared_git_dir(folder)
+    mine = theirs and shared_git_dir(top)
+    return bool(mine) and not same_folder(theirs, mine)
+
+
+def leads_away(target, top):
+    """Whether `target`, a word the command names, is a literal folder of a repo other than `top`."""
+    folder = isinstance(target, str) and literal_folder(target)
+    return bool(folder) and other_repo(folder, top)
+
+
+def is_plain_git_text(command):
+    """Whether the Bash command's text is nothing but `git` commands of plain words joined by
+    `&&` or `;`, so no variable, expansion, loop, wrapper or other structure can sit in it, in
+    printable ASCII. A quoted `;` leaves a part that is not plain, which keeps the check."""
+    if not re.fullmatch(r"[\t\x20-\x7e]+", command):
+        return False
+    part = re.compile(rf"[ \t]*git(?:[ \t]+{PLAIN_WORD})+[ \t]*")
+    return all(part.fullmatch(piece) for piece in re.split(r"&&|;", command))
+
+
+def in_other_repo(command, commands, top, shell):
+    """Whether the whole command runs in repos other than the one at `top`: a Bash command whose
+    text is plain `git` commands alone, each one's `-C` names a literal folder of another repo,
+    and none runs a further git or gh command (`bisect run`, `submodule foreach`), which may come
+    back here. Anything else in it, such as a `GIT_DIR` set on the way, could point git back at
+    this repo. PowerShell is never read this way: the words it hands a native program can split
+    differently from the ones it parsed (an embedded `"`, a trailing `\\`, `-a.b`, an empty
+    word). A `cd` is not read as a move, since the flat list the parser gives cannot show a
+    subshell, a pipeline or a function it sits in."""
+    return shell == "bash" and is_plain_git_text(command) and bool(commands) and all(
+        words[:1] == ["git"] and runs_in(words) == [words]
+        and leads_away(git_folder(words), top) for words in commands)
+
+
+def read_and_check(command, shell, folder):
     """The block message for a command that may make a release, or None; raises OutOfTime."""
-    project = git_output(project, "rev-parse", "--show-toplevel") or project
+    project = git_output(folder, "rev-parse", "--show-toplevel") or folder
     scheme_and_format = load_scheme(project)
     if not scheme_and_format or not os.path.isfile(check_script(project)):
         return None
@@ -484,6 +588,8 @@ def read_and_check(command, shell, project):
     commands = shell_commands(command, shell)
     if commands is None:
         return UNREAD
+    if in_other_repo(command, commands, project, shell):
+        return None
     return first_refusal(commands, project, scheme, fmt)
 
 
