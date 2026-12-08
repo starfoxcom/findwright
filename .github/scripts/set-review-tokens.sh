@@ -61,6 +61,11 @@ Usage: set-review-tokens.sh --accounts N [--api-key] [--ceiling P] [--orgs | --r
                        The script asks for each one's token, from
                        'claude setup-token' signed in to that account.
                        0 needs --api-key: the reviews run on the key alone.
+                       A repository that still holds an account token
+                       (CLAUDE_CODE_OAUTH_TOKEN, or _2 up to _5) keeps
+                       running the later attempts on the subscription:
+                       'gh secret list -R OWNER/NAME' shows which are set,
+                       'gh secret delete NAME -R OWNER/NAME' removes one.
   --api-key            Also ask for an Anthropic API key (from the Claude
                        Console) and set it as ANTHROPIC_API_KEY. Every
                        review's first run then bills the key while it has
