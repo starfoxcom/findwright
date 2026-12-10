@@ -1,6 +1,6 @@
 ---
 paths:
-  - "**/*.{js,mjs,cjs,py}"
+  - "**/*.{js,mjs,cjs,py,sql}"
 ---
 
 # Code size
