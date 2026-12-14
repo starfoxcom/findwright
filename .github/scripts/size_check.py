@@ -17,8 +17,9 @@ Usage:
   python3 .github/scripts/size_check.py --write-baseline # record today's hard breaches
   python3 .github/scripts/size_check.py --report         # also list tolerated and soft ones
 
-Function rows need lizard (pip install lizard), from this Python or from the
-environment setup installs it in, LIZARD_VENV. Without it they are skipped
+Function rows need lizard (pip install lizard), from this Python, from the
+environment setup installs it in, LIZARD_VENV, or from the virtual environment
+of a `lizard` command on PATH (pipx, Homebrew). Without it they are skipped
 and the check fails, so a missing row never reads as a pass.
 """
 
@@ -27,6 +28,7 @@ import functools
 import glob
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -148,20 +150,35 @@ def printable(text):
     return text.encode(encoding, "backslashreplace").decode(encoding)
 
 
-def venv_site_packages():
-    """The site-packages folders of LIZARD_VENV, in its Windows and POSIX layouts."""
-    return (glob.glob(os.path.join(LIZARD_VENV, "Lib", "site-packages"))
-            + sorted(glob.glob(os.path.join(LIZARD_VENV, "lib", "python3*", "site-packages"))))
+def venv_site_packages(venv):
+    """The site-packages folders of a virtual environment, in its Windows and POSIX layouts."""
+    return (glob.glob(os.path.join(venv, "Lib", "site-packages"))
+            + sorted(glob.glob(os.path.join(venv, "lib", "python3*", "site-packages"))))
+
+
+def command_venv():
+    """The virtual environment the `lizard` command on PATH runs from, as pipx, Homebrew's
+    lizard-analyzer or a venv of the user's own install it; None when it runs from none."""
+    command = shutil.which("lizard")
+    if command is None:
+        return None
+    # The command sits in the venv's bin/ (Scripts\ on Windows), beside pyvenv.cfg's folder.
+    venv = os.path.dirname(os.path.dirname(os.path.realpath(command)))
+    return venv if os.path.isfile(os.path.join(venv, "pyvenv.cfg")) else None
 
 
 @functools.lru_cache(maxsize=None)
 def import_lizard():
-    """The lizard module, from this Python or from LIZARD_VENV; None when neither has it."""
+    """The lizard module, from this Python, LIZARD_VENV or the venv of the `lizard` command on
+    PATH; None when none has it."""
     try:
         import lizard
     except ImportError:
         # lizard is pure Python, so a copy installed for another Python 3 version still imports.
-        sys.path.extend(venv_site_packages())
+        sys.path.extend(venv_site_packages(LIZARD_VENV))
+        venv = command_venv()
+        if venv is not None:
+            sys.path.extend(venv_site_packages(venv))
         try:
             import lizard
         except ImportError:
