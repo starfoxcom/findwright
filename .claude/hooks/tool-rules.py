@@ -663,8 +663,9 @@ RULES = [
      "the repo saved another merge style at setup (`mergeStyle` in `.bindwright/project.json`), and mixing"
      " them breaks the history it reads. Merge with the flag `git.md` names.", OBSERVE),
     ("a commit that edits a released CHANGELOG.md section", edits_dated_changelog,
-     "a dated section records what that release shipped, so it never changes. Put the change under"
-     " `[Unreleased]` instead.", OBSERVE),
+     "a dated section records what that release shipped, so it never changes. Put the change in a"
+     " new entry instead: under `[Unreleased]`, or in a file of its own under `changelog.d/`"
+     " where the project keeps one, as its `releases.md` says.", OBSERVE),
 ]
 
 
