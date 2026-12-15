@@ -13,7 +13,7 @@ The plugin directory accepts from an organization that is not Verified only Mark
   - `README.md`.
   - `helper.json`: the helper tarball's file name, release URL and SHA-256, written by the packer.
   - Skills: `setup`, `update`, `doctor`, `remove`, `fit` (writes the project's rules, from the reference rule sets in `skills/fit/reference/`), and `find` (the lookup sequence: `find`, then `search`, `symbols` and `outline`).
-- **The helper** (`findwright-X.Y.Z.tgz`, attached to each release): `package.json`, `src/`, `hooks/findwright-first.mjs`, `README.md`, `LICENSE`, `CHANGELOG.md`. No dependencies and no install scripts. Setup installs it with `npm install --prefix ~/.findwright/helper --no-save --ignore-scripts --no-audit --no-fund <file>`, so it lands at `~/.findwright/helper/node_modules/findwright/`.
+- **The helper** (`findwright-X.Y.Z.tgz`, attached to each release): `package.json`, `src/`, `hooks/`, `README.md`, `LICENSE`, `CHANGELOG.md`. No dependencies and no install scripts. Setup installs it with `npm install --prefix ~/.findwright/helper --no-save --ignore-scripts --no-audit --no-fund <file>`, so it lands at `~/.findwright/helper/node_modules/findwright/`.
 - **The marketplace**: the shared `wrights` marketplace ([starfoxcom/wrights](https://github.com/starfoxcom/wrights)) lists `findwright` beside Bindwright, with an `archive` source naming the release zip and its SHA-256. Each release opens a pull request there that moves the entry.
 - **The `plugin` branch**: the packed plugin of the newest release at its root, one commit per release, which the directory listing follows. Each of those commits is tagged `findwright--vX.Y.Z`, so a marketplace that sources the branch can resolve a version range.
 

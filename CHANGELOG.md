@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The search hook blocks only real code research: a grep or rg that walks an indexed repo's folders or names one of its code files, `git grep`, and the Grep and Glob tools there. A grep that reads another command's output now goes through whatever printed it (a diff, a build log, `sed -n` of a file), and so does a grep of a named file that holds no code (Markdown, JSON, YAML, logs, binaries, extension-less data files such as `VERSION`). A command the hook cannot follow word by word no longer counts as one big search judged by the working folder: each command in it is judged on its own, variables set earlier in the command or in the environment name their paths, globs expand, a `cd` into a folder that exists moves the commands after it, and the commands inside `$(...)`, backticks and a here-document given to a shell are judged too. Replayed over 621 blocked calls from real sessions, the blocks fall from 499 to 82 ([#274](https://github.com/starfoxcom/findwright/issues/274)).
+
 ## [2.8.0] - 2026-12-07
 
 ### Changed

@@ -31,7 +31,7 @@ The code-research tool Bindwright installed before FindWright parses a fixed lis
 ## Where it runs
 
 - **As a plugin with a helper.** `docs/PLUGIN.md` covers the shape: the plugin's skills install the helper into `~/.findwright/helper` and register `src/server.mjs` once for the user. It needs Node 22.16 or later, or Node 24 and up, for `node:sqlite` with full-text search.
-- **The search hook** (`hooks/findwright-first.mjs`) sends Grep, Glob and recursive shell searches to `search` in repos that have an index. Since `search` takes regex, it can stop nearly every plain code search instead of only symbol lookups.
+- **The search hook** (`hooks/findwright-first.mjs`, with its Bash reading in `hooks/shell-reading.mjs`) sends Grep, Glob and shell searches of a repo's folders or code files to `search` in repos that have an index. Since `search` takes regex, it can stop nearly every plain code search instead of only symbol lookups. It judges each command of a shell line on its own and lets through a grep that reads another command's output or a named file that holds no code, since `search` covers the index, not a diff, a build log or a notes file.
 
 ## Measured on the Bindwright repo (2026-11-11)
 
