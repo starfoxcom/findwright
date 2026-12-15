@@ -308,13 +308,19 @@ function generatedFiles(root, paths) {
   const key = attributesKey(root, paths);
   if (key === null) return new Set();
   if (key === lastGenerated.key) return lastGenerated.files;
+  const files = askGenerated(root, paths);
+  lastGenerated = { key, files };
+  return files;
+}
+
+// Asks git which of `paths` are marked generated, every time.
+function askGenerated(root, paths) {
   const output = execFileSync("git", ["check-attr", "-z", "--stdin", "linguist-generated"],
     { cwd: root, input: paths.join("\0"), maxBuffer: GIT_LIST_MAX_BYTES }).toString("utf8").split("\0");
   const files = new Set();
   for (let at = 0; at + 2 < output.length; at += 3) {
     if (output[at + 2] === "set" || output[at + 2] === "true") files.add(output[at]);
   }
-  lastGenerated = { key, files };
   return files;
 }
 
@@ -434,40 +440,138 @@ export function refresh(db, root, config = readConfig(root)) {
   const indexedWith = storedExtraction(db);
   refuseNewerIndex(indexedWith);
   const sameExtraction = isBuiltWith(indexedWith, config.rules);
-  const known = new Map(db.prepare("SELECT path, size, mtime FROM files").all().map((r) => [r.path, r]));
+  const known = knownFiles(db);
   const seen = new Set();
   const changed = [];
   for (const path of listFiles(root, config)) {
-    let stat;
-    // Regular files only: a submodule, a nested repo or a symlink (which may point
-    // outside the repo) is listed by git but never read.
-    try { stat = lstatSync(join(root, path)); } catch { continue; }
-    if (!stat.isFile()) continue;
+    const stat = regularFile(root, path);
+    if (!stat) continue;
     seen.add(path);
-    const old = known.get(path);
-    if (!old || old.size !== stat.size || old.mtime !== stat.mtimeMs) changed.push({ path, stat });
+    if (isChanged(known.get(path), stat)) changed.push({ path, stat });
   }
   const removed = [...known.keys()].filter((path) => !seen.has(path));
   const result = { changed: changed.length, reindexed: 0, removed: removed.length, files: seen.size };
   repairOnce(db);
-  // A refresh that finds nothing new writes nothing, so it takes no write lock.
-  if (sameExtraction && !changed.length && !removed.length) {
+  const reindexed = writeChanges(db, root, config,
+    { indexedWith, changed, removed, extraction: sameExtraction ? null : extraction });
+  // Another process stored other settings since they were read above: start over from them.
+  if (reindexed === null) return refresh(db, root, config);
+  return { ...result, reindexed };
+}
+
+// Past this many changed paths, or this much command line to ask git about the new ones, checking
+// every file costs less than checking each path.
+const MAX_SCOPED_PATHS = 256;
+const MAX_SCOPED_ASK_CHARS = 16_000;
+
+// Brings the index level with the working tree as refresh does, but only for `paths`: the paths a
+// watcher saw change since the last refresh, each mapped to whether it was created, deleted or
+// renamed. A folder that only changed is skipped, since its files report their own changes.
+// Returns what changed, and in `unlisted` the new files git does not list, ignored or generated,
+// so the watcher can leave their next changes out. Falls back to the full refresh wherever a
+// scoped one cannot be sure: other settings, too many paths, include globs or git refusing a path.
+export function refreshPaths(db, root, paths, config = readConfig(root)) {
+  const full = () => ({ ...refresh(db, root, config), unlisted: [] });
+  const indexedWith = storedExtraction(db);
+  if (!isBuiltWith(indexedWith, config.rules) || paths.size > MAX_SCOPED_PATHS) return full();
+  const known = knownFiles(db);
+  const changed = new Map();
+  const removed = new Set();
+  const ask = [];
+  for (const [path, created] of paths) {
+    let stat;
+    try { stat = lstatSync(join(root, path)); } catch { stat = null; }
+    if (!stat || (!stat.isFile() && !stat.isDirectory())) {
+      for (const gone of knownAt(known, path)) removed.add(gone);
+    } else if (stat.isDirectory()) {
+      if (created) ask.push(path);
+    } else if (!known.has(path)) ask.push(path);
+    else if (isChanged(known.get(path), stat)) changed.set(path, { path, stat });
+  }
+  let unlisted = [];
+  if (ask.length) {
+    if (config.include?.length || ask.join("").length > MAX_SCOPED_ASK_CHARS) return full();
+    let listed;
+    try { listed = listedAmong(root, ask, known); } catch { return full(); }
+    unlisted = sortNewFiles({ root, known, ask, listed, changed, removed });
+  }
+  repairOnce(db);
+  const written = writeChanges(db, root, config,
+    { indexedWith, changed: [...changed.values()], removed: [...removed], extraction: null });
+  if (written === null) return full();
+  const added = [...changed.keys()].filter((path) => !known.has(path)).length;
+  return { changed: changed.size, reindexed: 0, removed: removed.size,
+    files: known.size - removed.size + added, unlisted };
+}
+
+// Files the listing of `ask` brought: each new or changed one goes into `changed`, and each known
+// file under an asked folder that git no longer lists into `removed`. Returns the asked files git
+// left out, compared without case, since a case-insensitive disk reports a name in any case.
+function sortNewFiles({ root, known, ask, listed, changed, removed }) {
+  const listedNames = new Set(listed.map((path) => path.toLowerCase()));
+  for (const path of listed) {
+    const stat = regularFile(root, path);
+    if (stat && isChanged(known.get(path), stat)) changed.set(path, { path, stat });
+  }
+  const listedSet = new Set(listed);
+  for (const folder of ask) {
+    for (const path of knownAt(known, folder)) if (!listedSet.has(path)) removed.add(path);
+  }
+  return ask.filter((path) => !listedNames.has(path.toLowerCase()) && regularFile(root, path));
+}
+
+// The files git lists at or under each of `paths`, less those marked generated.
+function listedAmong(root, paths, known) {
+  const git = execFileSync("git", ["ls-files", "-co", "--exclude-standard", "-z", "--",
+    ...paths.map((path) => `:(literal)${path}`)],
+    { cwd: root, maxBuffer: GIT_LIST_MAX_BYTES, stdio: ["ignore", "pipe", "ignore"] });
+  const listed = git.toString("utf8").split("\0").filter(Boolean);
+  if (!listed.length || ![...known.keys()].some(isAttributesFile)) return listed;
+  const generated = askGenerated(root, listed);
+  return listed.filter((path) => !generated.has(path));
+}
+
+const knownFiles = (db) => new Map(db.prepare("SELECT path, size, mtime FROM files").all()
+  .map((row) => [row.path, row]));
+
+// The known files at `path` or under it, as a folder.
+const knownAt = (known, path) => [...known.keys()].filter((p) => p === path || p.startsWith(`${path}/`));
+
+const isChanged = (old, stat) => !old || old.size !== stat.size || old.mtime !== stat.mtimeMs;
+
+// The file's stat when it is a regular file, or null. A submodule, a nested repo or a symlink
+// (which may point outside the repo) is listed by git but never read.
+function regularFile(root, path) {
+  try {
+    const stat = lstatSync(join(root, path));
+    return stat.isFile() ? stat : null;
+  } catch {
+    return null;
+  }
+}
+
+// Writes `changed` and `removed` into the index under the write lock, and with `extraction` set
+// indexes every other file again and stores it; returns how many others it indexed. Returns null,
+// writing nothing, when another process stored other settings than `indexedWith` first.
+// A refresh that finds nothing new writes nothing, so it takes no write lock.
+function writeChanges(db, root, config, { indexedWith, changed, removed, extraction }) {
+  if (!extraction && !changed.length && !removed.length) {
     wipeFreedText(db);
-    return result;
+    return 0;
   }
   db.exec("BEGIN IMMEDIATE");
-  // Another process stored other settings since they were read above: start over from them.
   if (storedExtraction(db) !== indexedWith) {
     db.exec("ROLLBACK");
-    return refresh(db, root, config);
+    return null;
   }
+  let reindexed = 0;
   try {
     settleDeletes(db);
     for (const path of removed) dropFile(db, path);
     for (const { path, stat } of changed) indexFile(db, root, path, stat, config);
     db.exec("INSERT OR REPLACE INTO settings VALUES ('purge-due', '1')");
-    if (!sameExtraction) {
-      result.reindexed = reindexOthers(db, root, new Set(changed.map((c) => c.path)), config);
+    if (extraction) {
+      reindexed = reindexOthers(db, root, new Set(changed.map((c) => c.path)), config);
       db.prepare("INSERT OR REPLACE INTO settings VALUES ('extraction', ?)").run(extraction);
     }
     db.exec("COMMIT");
@@ -476,7 +580,7 @@ export function refresh(db, root, config = readConfig(root)) {
     throw error;
   }
   wipeFreedText(db);
-  return result;
+  return reindexed;
 }
 
 // Indexes every file row not in `done` again; returns how many. A file no longer a regular file is dropped.
