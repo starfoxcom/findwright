@@ -221,8 +221,12 @@ test("back-to-back searches score once, a hit when any of them named the file", 
   rmSync(root, { recursive: true, force: true });
 });
 
-test("a run of complete regex answers scores a file it named, or one the session did not see lack the text", () => {
+test("a run of complete regex answers scores a file it named, or one not known to lack the text", () => {
   const root = repoFittedAt(new Date());
+  writeFileSync(join(root, "plain.mjs"), "export const plain = 1;\n");
+  writeFileSync(join(root, "holds.mjs"), "const q = 1;\n");
+  const edit = (id, old) =>
+    [id, "Edit", { file_path: join(root, "plain.mjs"), old_string: old, new_string: "x" }, "ok"];
   const shown = (text) => text.split("\n").map((line, i) => `${i + 1}\t${line}`).join("\n");
   const read = (id, { name = "a.mjs", text = "export const a = 1;", input = {} } = {}) =>
     [id, "Read", { file_path: join(root, name), ...input }, shown(text)];
@@ -254,6 +258,14 @@ test("a run of complete regex answers scores a file it named, or one the session
       [search("1", { patterns: ["q"] }, "No matches."), read("2", { text: "y\n".repeat(1999) + "y" })], miss],
     ["an edit as the first open is scored", [search("1", { patterns: ["q"] }, "No matches."),
       ["2", "Edit", { file_path: join(root, "a.mjs") }, "The file was updated."]], miss],
+    ["a part read of a file that holds none of the text is not scored",
+      [search("1", { patterns: ["q"] }, "No matches."), read("2", { name: "plain.mjs", input: { offset: 1 } })], []],
+    ["an edit of a file that holds none of the text is not scored",
+      [search("1", { patterns: ["q"] }, "No matches."), edit("2", "plain")], []],
+    ["a part read of a file that holds the text is scored", [search("1", { patterns: ["q"] }, "No matches."),
+      read("2", { name: "holds.mjs", input: { offset: 1 } })], [{ hit: false, wanted: "holds.mjs" }]],
+    ["text an edit took out of the file still counts as held",
+      [search("1", { patterns: ["q"] }, "No matches."), edit("2", "const q")], [{ hit: false, wanted: "plain.mjs" }]],
     ["an answer cut short is scored",
       [search("1", { patterns: ["q"] }, "b.mjs\n  3: q\n(more matches; narrow the search)"), read("2")], miss],
     ["an answer stopped by the time limit is scored",
