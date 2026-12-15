@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.9.1] - 2026-12-15
+
 ### Fixed
 - `findwright home status` now finds FindWright's own search hook when the home folder is reached through a link, such as a profile folder that is a junction or symlink to another drive. It used to report `"hook": false` and list `findwright-first.mjs` under `others`, since settings hold the path through the link while the helper runs from the real path. Installing and removing the hook match the same way, so `install-hook` no longer adds a second entry on such a computer and `remove-hook` takes the existing one out. A hook command that names another copy of the script still counts as someone else's ([#258](https://github.com/starfoxcom/findwright/issues/258)).
 
