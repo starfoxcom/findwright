@@ -95,7 +95,8 @@ class TreeWatcher {
     this.#handle.close();
   }
 
-  // An event with no file name is an overflow: the system dropped events it could not hold.
+  // An event with no file name says something changed but not what: Node never promises the name,
+  // and an overflow, where the system dropped events it could not hold, reports none.
   #onChange(type, name) {
     if (name == null) {
       this.#needsFull = true;
