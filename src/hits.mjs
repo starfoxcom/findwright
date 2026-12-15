@@ -87,8 +87,13 @@ function calls(transcript, { helper = false } = {}) {
 // absolute when it sits on another drive.
 const isInsideRepo = (rel) => !rel.startsWith("..") && !isAbsolute(rel);
 
+// Git Bash writes a Windows drive path as `/p/Repos/x`, and Claude Code's file tools take it.
+const GIT_BASH_DRIVE = /^\/([a-zA-Z])(?=\/)/;
+const driveForm = (path) => (process.platform === "win32"
+  ? path.replace(GIT_BASH_DRIVE, (_, drive) => `${drive.toUpperCase()}:`) : path);
+
 const relativeTo = (root, path) => {
-  const rel = relative(resolve(root), resolve(root, path)).replaceAll("\\", "/");
+  const rel = relative(resolve(root), resolve(root, driveForm(path))).replaceAll("\\", "/");
   return isInsideRepo(rel) ? rel : null;
 };
 
@@ -119,7 +124,7 @@ function placeOfOpen(run, root, input) {
 // The key a first open is known by: the file's absolute path, in one letter case on Windows,
 // whose paths ignore it.
 const openKey = (root, input) => {
-  const file = resolve(root, input);
+  const file = resolve(root, driveForm(input));
   return process.platform === "win32" ? file.toLowerCase() : file;
 };
 
