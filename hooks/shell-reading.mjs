@@ -22,6 +22,13 @@ const OUTPUT_REDIRECT = /^&?>[>|]?(&[\d-]*)?/;
 const DUPLICATE = /^>&(\d+-?|-)(?![^ \t\n;&|])/;
 const GLOB_CHARACTERS = "*?[]{}";
 const NAME = /^[A-Za-z_]\w*/;
+const ASSIGNMENT = /^([A-Za-z_]\w*)(\+?)=(.*)$/s;
+// Operators before a command that may skip it or run it in a subshell, and after one that run it
+// in a subshell.
+const ISOLATING_BEFORE = ["&&", "||", "|", "|&"];
+const ISOLATING_AFTER = ["|", "|&", "&"];
+// Variables a `cd` changes, whose value the hook's own environment does not show.
+const FOLDER_VARIABLES = ["PWD", "OLDPWD"];
 // A `$` before any of these starts an expansion; before any other character it stays literal.
 const EXPANSION_START = /^\$[\w{([@*#?$!\-=~^+]/;
 // A word that ends where one of these starts.
@@ -33,11 +40,20 @@ const RESERVED = ["if", "then", "else", "elif", "fi", "do", "done", "while", "un
 const DECLARATIONS = ["export", "local", "declare", "readonly", "typeset"];
 
 class Reader {
-  constructor(command, variables, start = 0, isNested = false) {
+  // `alwaysUnknown` names variables that stay unknown wherever the line sets them.
+  constructor(command, variables, start = 0, isNested = false, alwaysUnknown = new Set()) {
     this.command = command;
     this.variables = variables;
     this.at = start;
     this.isNested = isNested;
+    this.alwaysUnknown = alwaysUnknown;
+    for (const name of alwaysUnknown) variables.set(name, null);
+    // Whether no group or compound command has started yet. From the first one on, Bash may skip,
+    // repeat, isolate or delay (a function body) what the line runs.
+    this.isFlat = true;
+    // Names touched from the first group or compound command on.
+    this.lateNames = new Set();
+    this.loopNames = [];
     this.tokens = [];
     this.word = null;
     this.isQuoted = false;
@@ -61,7 +77,7 @@ class Reader {
 
   finish() {
     this.endWord();
-    this.endCommand();
+    this.endCommand(null);
     return { tokens: this.tokens, end: this.at };
   }
 
@@ -78,16 +94,27 @@ class Reader {
     this.isQuoted = false;
   }
 
-  // A variable set where Bash may skip it or runs it in a subshell (inside a group, a compound
-  // command, or after `&&`, `||` or a pipe) is unknown afterwards.
-  endCommand() {
-    const operator = this.tokens.findLast((token) => token.operator)?.operator;
-    const isConditional = this.depth > 0 || this.compound > 0 || this.isNested
-      || ["&&", "||", "|", "|&"].includes(operator);
-    recordAssignments(this.commandWords, this.variables, isConditional);
+  // A variable set where Bash may skip it or runs it in a subshell (beside `&&`, `||`, a pipe or
+  // `&`, or from the first group or compound command on) is unknown afterwards. A loop variable
+  // holds its loop's words in the body, and is unknown once a loop ends.
+  endCommand(after) {
+    const before = this.tokens.findLast((token) => token.operator)?.operator;
     const rest = withoutReserved(this.commandWords);
     const leading = this.commandWords.slice(0, this.commandWords.length - rest.length);
-    this.compound = Math.max(0, this.compound + compoundDelta(leading, rest[0]));
+    const delta = compoundDelta(leading, rest[0]);
+    if (this.depth > 0 || this.compound > 0 || leading.length || delta) this.isFlat = false;
+    const isConditional = !this.isFlat || this.isNested || ISOLATING_BEFORE.includes(before)
+      || ISOLATING_AFTER.includes(after);
+    for (const name of recordAssignments(rest, this.variables, isConditional)) {
+      if (!this.isFlat) this.lateNames.add(name);
+      if (this.alwaysUnknown.has(name)) this.variables.set(name, null);
+    }
+    if (leading.includes("done")) for (const name of this.loopNames) this.variables.set(name, null);
+    if ((rest[0] === "for" || rest[0] === "select") && NAME.test(rest[1] ?? "")) {
+      this.variables.set(rest[1], loopValue(rest.slice(3), rest[2] === "in"));
+      this.loopNames.push(rest[1]);
+    }
+    this.compound = Math.max(0, this.compound + delta);
     this.commandWords = [];
   }
 
@@ -148,17 +175,15 @@ class Reader {
 
   readOperator(operator) {
     if (operator === "(") this.depth++;
-    if (operator === ")") {
-      if (this.depth === 0) {
-        if (!this.isNested) return null;
-        this.endWord();
-        this.endCommand();
-        return "closed";
-      }
-      this.depth--;
+    if (operator === ")" && this.depth === 0) {
+      if (!this.isNested) return null;
+      this.endWord();
+      this.endCommand(null);
+      return "closed";
     }
     this.endWord();
-    this.endCommand();
+    this.endCommand(operator);
+    if (operator === ")") this.depth--;
     this.tokens.push({ operator });
     this.at += operator.length;
     if (operator === "\n") this.readDocuments();
@@ -294,7 +319,10 @@ class Reader {
     }
     if (rest.startsWith("$((")) return this.skipArithmetic();
     if (rest.startsWith("$(")) return this.readSubstitution(this.at + 2);
+    // Where a braced expansion ends depends on the quotes, expansions and braces inside it, which
+    // the reading does not follow, so one that holds any is not read.
     const braced = /^\$\{([^}]*)\}/.exec(rest);
+    if (rest[1] === "{" && (!braced || /[$`'"{\\]/.test(braced[1]))) return null;
     const plain = NAME.exec(rest.slice(1));
     const name = braced ? (NAME.exec(braced[1])?.[0] === braced[1] ? braced[1] : null) : plain?.[0];
     if (braced && !name) this.tokens.push({ unread: braced[1] });
@@ -351,6 +379,7 @@ class Reader {
 // The value `$name` gives: what the command set it to before, or the environment's; UNKNOWN when
 // neither is known, and, unquoted, when the value could split into words or expand to file names.
 function valueOf(name, variables, isInQuotes) {
+  if (FOLDER_VARIABLES.includes(name)) return UNKNOWN;
   const value = variables.has(name) ? variables.get(name)
     : name === "HOME" ? homedir() : process.env[name];
   if (value === null || value === undefined) return UNKNOWN;
@@ -360,27 +389,27 @@ function valueOf(name, variables, isInQuotes) {
   return value === "" || /[\s*?[\]{}]/.test(unmarked) ? UNKNOWN : value;
 }
 
-// `NAME=value` words that make up a whole simple command set a variable for the commands after it.
-// A loop, `read` or `unset` leaves its variables unknown, apart from what a loop's words show.
+// What a simple command's words, past its reserved words, show about variables. `NAME=value`
+// words that make up the whole command, or a declaration of them, set each for the commands after
+// it; `+=` leaves it unknown. Any other word that is a bare name, or a name before `=`, may name a
+// variable the program sets (`read`, `unset`, `printf -v`, `mapfile`, `eval`), so that variable is
+// unknown afterwards. Returns every name the command touched.
 function recordAssignments(words, variables, isConditional) {
-  const rest = withoutReserved(words);
-  if (rest[0] === "for" || rest[0] === "select") {
-    const value = loopValue(rest.slice(3), rest[2] === "in");
-    if (NAME.test(rest[1] ?? "")) variables.set(rest[1], value);
-    return;
+  const isDeclaration = DECLARATIONS.includes(words[0]);
+  const settings = isDeclaration ? words.slice(1).filter((word) => !word.startsWith("-")) : words;
+  const isAssignment = settings.length > 0 && settings.every((word) => ASSIGNMENT.test(word));
+  const touched = [];
+  for (const word of words) {
+    const name = ASSIGNMENT.exec(word)?.[1] ?? (NAME.exec(word)?.[0] === word ? word : null);
+    if (name) touched.push(name);
+    if (name) variables.set(name, null);
   }
-  const command = rest.findIndex((word) => !/^[A-Za-z_]\w*=/.test(word));
-  if (["read", "unset"].includes(rest[command])) {
-    for (const word of rest.slice(command + 1)) if (NAME.test(word)) variables.set(word, null);
-    return;
-  }
-  const isDeclaration = DECLARATIONS.includes(rest[0]);
-  const settings = isDeclaration ? rest.slice(1).filter((word) => !word.startsWith("-")) : rest;
-  if (!settings.length || !settings.every((word) => /^[A-Za-z_]\w*=/.test(word))) return;
+  if (!isAssignment) return touched;
   for (const word of settings) {
-    const [name, value] = word.split(/=(.*)/s);
-    variables.set(name, isConditional || value.includes(UNKNOWN) ? null : value);
+    const [, name, append, value] = ASSIGNMENT.exec(word);
+    variables.set(name, isConditional || append || value.includes(UNKNOWN) ? null : value);
   }
+  return touched;
 }
 
 // How a command's first word changes the depth of compound commands: `if`, a loop, `case` and
@@ -415,9 +444,15 @@ export function withoutReserved(words) {
 // The command's tokens: words, operators, redirections, here-documents and the commands nested in
 // it; null when it holds what cannot be read: an unclosed quote or substitution, a `)` that closes
 // nothing, a redirection the reading does not follow, or an unread character anywhere.
+// A variable touched inside or after a group or compound command may change before a loop body
+// runs again or a function body runs at all, so the line is read again with each such variable
+// unknown from its start.
 export function readCommand(command, variables = new Map()) {
   if (UNREAD_CHARACTER.test(command)) return null;
-  return new Reader(command, variables).read()?.tokens ?? null;
+  const reader = new Reader(command, new Map(variables));
+  const read = reader.read();
+  if (!read || !reader.lateNames.size) return read?.tokens ?? null;
+  return new Reader(command, new Map(variables), 0, false, reader.lateNames).read()?.tokens ?? null;
 }
 
 // Simple commands, each with its words, the operator before it, the files `<` reads into it, the
