@@ -95,10 +95,12 @@ export async function withTextIndexRepair(db, work) {
   }
 }
 
-// Checks the full-text index once per copy of FindWright and rebuilds it when damaged, as an
-// index written while FTS5 secure-delete was on may be. Another process writing leaves it for later.
+// Checks the full-text index once per index format and rebuilds it when damaged, as an index
+// written while FTS5 secure-delete was on may be: copies of every release at that format share the
+// check, as they share the index. Another process writing leaves it for later.
 function repairOnce(db) {
-  if (db.prepare("SELECT value FROM settings WHERE key = 'checked-with'").get()?.value === ENGINE) return;
+  const checked = `format ${INDEX_FORMAT}`;
+  if (db.prepare("SELECT value FROM settings WHERE key = 'checked-with'").get()?.value === checked) return;
   try {
     try {
       db.exec("INSERT INTO body(body) VALUES ('integrity-check')");
@@ -106,7 +108,7 @@ function repairOnce(db) {
       if (!isCorruptTextIndex(error)) throw error;
       rebuildTextIndex(db);
     }
-    db.prepare("INSERT OR REPLACE INTO settings VALUES ('checked-with', ?)").run(ENGINE);
+    db.prepare("INSERT OR REPLACE INTO settings VALUES ('checked-with', ?)").run(checked);
   } catch (error) {
     if (!/locked|busy/i.test(String(error.message))) throw error;
   }
@@ -264,7 +266,7 @@ function walk(root, folder, out) {
 // (files git ignores but the work reads, such as generated typings), minus `exclude`.
 // A folder an include walks must really sit in the repo: one reached through a
 // symlink that points outside is skipped.
-function realInside(root, folder) {
+export function realInside(root, folder) {
   try {
     const real = realpathSync(join(root, folder));
     const base = realpathSync(root);
@@ -387,37 +389,51 @@ function symbolsOf(text, path, config) {
   return fromRules(text, (config.rules ?? []).filter((rule) => matchesAny(path, rule.globs ?? ["**"])));
 }
 
-// This copy's version, stamped on the index with the config it read: a session can keep an older
-// copy running after an update, and that copy must not rebuild an index a newer one wrote.
+// This copy's version, stamped on the index beside its format for copies that refuse an index a
+// newer version wrote.
 const ENGINE = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
-const versionParts = (version) => version.split(".").map(Number);
+// What indexing stores for a file under given rules: its text, type and symbols. Raised by any
+// change that makes it store something else, which rebuilds every index once; a release that leaves
+// indexing alone keeps each index as it is, and copies of different releases can share it.
+const INDEX_FORMAT = 1;
 
-function isNewer(version, than) {
-  const [a, b] = [versionParts(version), versionParts(than)];
-  const differs = a.findIndex((part, i) => part !== b[i]);
-  return differs >= 0 && a[differs] > b[differs];
+// The stamp an index was built with, as `{ engine, format, rules }`; empty when unreadable.
+function stampOf(stored) {
+  try {
+    const stamp = JSON.parse(stored ?? "{}");
+    return isObject(stamp) ? stamp : {};
+  } catch {
+    return {};
+  }
 }
 
-// Throws when a newer copy built the index, rather than rebuild it with older code.
+// Whether the index was built at this copy's format with these rules, so nothing needs rebuilding.
+// The copy's version is left out: it is stamped only for copies that still compare it.
+const isBuiltWith = (stored, rules) => {
+  const stamp = stampOf(stored);
+  return stamp.format === INDEX_FORMAT && JSON.stringify(stamp.rules) === JSON.stringify(rules);
+};
+
+// Throws when a newer copy built the index in a format this one cannot write, rather than
+// rebuild it with older code.
 function refuseNewerIndex(stored) {
-  let engine;
-  try { engine = JSON.parse(stored ?? "{}").engine; } catch { return; }
-  if (typeof engine !== "string" || !/^\d+\.\d+\.\d+$/.test(engine) || !isNewer(engine, ENGINE)) return;
-  throw new Error(`FindWright ${engine} built this index, and this copy is ${ENGINE}: `
-    + "restart the session so it runs the new copy.");
+  const { engine, format } = stampOf(stored);
+  if (!Number.isInteger(format) || format <= INDEX_FORMAT) return;
+  throw new Error(`FindWright ${engine} built this index in format ${format}, and this copy (${ENGINE}) `
+    + `writes format ${INDEX_FORMAT}: restart the session so it runs the new copy.`);
 }
 
 // Brings the index level with the working tree; returns what changed. A change to the config's
-// rules, or to this copy's version, sends every indexed file through indexFile again,
+// rules, or to the index format, sends every indexed file through indexFile again,
 // the path a fresh index takes.
 // The stored settings are checked and those files chosen under the write lock, so whenever the
 // settings are written, every file row in the index was indexed with them.
 export function refresh(db, root, config = readConfig(root)) {
-  const extraction = JSON.stringify({ engine: ENGINE, rules: config.rules });
+  const extraction = JSON.stringify({ engine: ENGINE, format: INDEX_FORMAT, rules: config.rules });
   const indexedWith = storedExtraction(db);
   refuseNewerIndex(indexedWith);
-  const sameExtraction = indexedWith === extraction;
+  const sameExtraction = isBuiltWith(indexedWith, config.rules);
   const known = new Map(db.prepare("SELECT path, size, mtime FROM files").all().map((r) => [r.path, r]));
   const seen = new Set();
   const changed = [];
@@ -475,7 +491,7 @@ function reindexOthers(db, root, done, config) {
   return others.length;
 }
 
-// The copy's version and the config's rules the index was built with, as JSON,
+// The copy's version, index format and config's rules the index was built with, as JSON,
 // or undefined before the first build.
 function storedExtraction(db) {
   return db.prepare("SELECT value FROM settings WHERE key = 'extraction'").get()?.value;

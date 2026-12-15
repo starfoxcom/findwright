@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.10.0] - 2026-12-15
+
+### Changed
+
+- **Updating FindWright no longer rebuilds every project's index.** The index used to record the release that built it, so each new release, patches included, sent every file through indexing again on the first search after the update: 75 s on a project of 2,767 files. It now records an index format that changes only when indexing itself does, so a release that leaves indexing alone keeps every index as it is, and sessions still running an older release keep searching it. This release changes how the index is stamped, so each project rebuilds once more on its first search after updating ([#293](https://github.com/starfoxcom/findwright/issues/293)).
+- **The hit rate counts a regex search as a miss only when the file opened next really held the searched text.** A complete regex answer that left that file out used to count as a miss unless the session had read the whole file right after, so a partial read or an edit of a file that never held the text read as a failed search. The score now checks the file as the session found it, and leaves the lookup out when none of it matches. That file is the session's read of the whole file, or else the file as the index reads it when nothing can have changed it since the open: the session did not change it, and it was last written at least 2 s before the open. A file that holds the text the answer left out still counts as a miss, and so does one the score cannot be sure of: one the session changed or something wrote after the open, or a symlink, which it never follows. Together with the fix below, one project's 14 newest sessions go from 74% (49 of 66 lookups) to 90% (56 of 62) ([#291](https://github.com/starfoxcom/findwright/issues/291)).
+
+### Fixed
+
+- **The hit rate no longer counts a search as a miss because Claude Code blanked its answer in a later copy of the request.** Newer Claude Code transcripts repeat earlier requests with old tool results replaced by `[Result not shown]`, and the score read that placeholder instead of the answer the session got. Hit rates recorded since those copies appeared, about 2026-12-09, read low: on one project the same 99 lookups go from 80% to 89% ([#289](https://github.com/starfoxcom/findwright/issues/289)).
+
 ## [2.9.2] - 2026-12-15
 
 ### Fixed
@@ -193,8 +204,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## How to maintain this file
 
-- Add entries under `[Unreleased]` as you work.
-- On release: rename `[Unreleased]` to `[X.Y.Z] - YYYY-MM-DD` and start a new `[Unreleased]` block above it.
+- Each pull request adds its entry as a file of its own under `changelog.d/`, never under `[Unreleased]`, so pull requests open at the same time never conflict here. `changelog.d/README.md` holds the format.
+- On release: `python3 .github/scripts/changelog_compile.py X.Y.Z YYYY-MM-DD` (`python` on Windows) folds the fragments, and any entry still under `[Unreleased]`, into a new `[X.Y.Z] - YYYY-MM-DD` section below `[Unreleased]`.
 - Categories (use as needed): **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**, **Security**.
 - One bullet per user-visible change. Skip refactors with no user-visible effect.
 - Link issue/PR numbers when relevant: `- Added X behavior ([#42](link))`.
