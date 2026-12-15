@@ -190,8 +190,18 @@ const ROWS = [
     shell('for d in a b; do grep -rn foo ../plain; cd "$d"; done'), true],
   ["an unplaceable cd that is not the first word of its command is seen",
     shell('function f { cd "$d"; grep -rn foo ../plain; }; f'), true],
-  ["a quoted search on a line that starts a search is blocked, whatever program runs it",
-    shell("flock /tmp/l bash -c 'cd src && grep -rn foo .'"), true],
+  ["a quoted search on a line that starts a search is blocked, whatever program gets it",
+    shell('git commit -m "fix: x | grep y"'), true],
+  ["a -c string a shell behind any program runs is read",
+    shell("setsid bash -c 'grep -rn foo .'"), true],
+  ["a here-document a shell behind any program reads is read",
+    shell("flock /tmp/l bash <<'EOF'\ngrep -rn foo .\nEOF"), true],
+  ["a -c string the reading cannot follow is judged when it names a search after a lone &",
+    shell("bash -c 'sleep 1 & grep -rn TODO . >&out.txt'"), true],
+  ["a code file a cat behind a wrapper pipes to grep is blocked",
+    shell("sudo cat src/a.mjs | grep foo"), true],
+  ["files a cat run by another program pipes to grep are judged by the working folder",
+    shell("git ls-files | xargs cat | grep foo"), true],
   ["grep of a file inside the index beside one outside is blocked",
     shell(`grep version "${outsideFile}" src/a.mjs`), true],
   ["a bare grep -C, whose number BSD grep makes optional, leaves the places unknown",
@@ -291,3 +301,9 @@ for (const [name, stdin, blocked] of ROWS) {
     assert.equal(stderr.includes("FindWright available at"), blocked);
   });
 }
+
+test("a line with many cd commands is read in bounded time", () => {
+  const line = [..."abcdefghij"].map((name) => `(cd packages/${name} && npm test)`).join("; ");
+  const result = spawnSync(process.execPath, [HOOK], { input: shell(line), timeout: 10_000 });
+  assert.equal(result.status, 0);
+});

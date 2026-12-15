@@ -245,12 +245,17 @@ function runsWrappedSearch(words) {
   return runsSearch([name, rest[0] ?? ""].slice(0, name === "git" ? 2 : 1));
 }
 
-// The command text a shell runs with `-c`, or that `eval` runs; undefined for any other command.
+const isScriptOption = (word) => /^-[a-z]*c$/.test(word);
+
+// The command text a shell named by any word of a command runs with `-c` (`flock f bash -c '...'`),
+// or that `eval` runs; undefined for any other command.
 function shellString(words) {
-  const [name = "", ...rest] = unwrap(programOf(words));
-  if (name === "eval") return rest.join(" ");
-  const script = rest.findIndex((word) => /^-[a-z]*c$/.test(word));
-  return isShell(name) && script >= 0 ? rest[script + 1] ?? "" : undefined;
+  const evalAt = words.indexOf("eval");
+  if (evalAt >= 0) return words.slice(evalAt + 1).join(" ");
+  const shellAt = words.findIndex(isShell);
+  const rest = shellAt < 0 ? [] : words.slice(shellAt + 1);
+  const script = rest.findIndex(isScriptOption);
+  return script >= 0 ? rest[script + 1] ?? "" : undefined;
 }
 
 // The grep and rg options a search may carry and still have its places read, each taking the
@@ -298,7 +303,6 @@ function absolutePath(folder, word) {
   return resolve(folder, word.replace(MSYS_DRIVE, "$1:/"));
 }
 
-const isFolder = (path) => statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
 
 // A file with no extension holds data (`VERSION`, `.gitignore`) unless it is one of these build
 // files; one that does not exist may be a folder a search walks once it does.
@@ -442,16 +446,18 @@ function placesRead(words, folder) {
   return searched && patternFiles && [...searched, ...patternFiles];
 }
 
-// The files a search that reads only its input gets: those `<` names, or those a lone `cat`
-// writes into the pipe before it. Any other input is output of another command, or text the
+// The files a search that reads only its input gets: those `<` names, or those the `cat` before it
+// writes into the pipe; null when a `cat` anywhere else in the command before it may write files
+// the reading cannot tell (`xargs cat`). Any other input is output of another command, or text the
 // command gives it, which is no code research.
 function inputPlaces(commands, index, folder) {
   const { inputs, operator } = commands[index];
   if (inputs.length) return placesOf(folder, inputs);
   if (!PIPES.includes(operator)) return [];
   const source = commands[index - 1];
-  const [name = "", ...args] = source.words;
-  if (PIPES.includes(source.operator) || name !== "cat" || args.includes("-")) return [];
+  if (!source.words.includes("cat")) return [];
+  const [name = "", ...args] = unwrap(programOf(source.words));
+  if (name !== "cat") return null;
   return placesOf(folder, args.filter((arg) => !arg.startsWith("-")));
 }
 
@@ -478,16 +484,22 @@ const CD_COMMANDS = ["cd", "pushd", "popd"];
 const cdsOf = (tokens) => allCommands(tokens).flatMap(({ words }) =>
   words.flatMap((word, at) => (CD_COMMANDS.includes(word) ? [words.slice(at)] : [])));
 
+// The most folders a read command's `cd`s may reach before the reading stops following them:
+// each pass resolves every `cd` from every folder found, so the count grows with the power of
+// the number of `cd`s.
+const MOST_FOLDERS = 32;
+
 // The folders the commands of a read command may run in: those it starts in, and each folder a
-// `cd` in it may move to from any of them. A `cd` never takes a folder away, and every search is
-// judged from all of them: Bash may skip a `cd`, run it in a subshell, or run it before a search
-// written ahead of it, in a loop or a function.
+// `cd` in it may move to from any of them; null past MOST_FOLDERS. A `cd` never takes a folder
+// away, and every search is judged from all of them: Bash may skip a `cd`, run it in a subshell,
+// or run it before a search written ahead of it, in a loop or a function.
 function lineFolders(tokens, startFolders) {
   const cds = cdsOf(tokens);
   let folders = startFolders;
   for (let pass = 0; pass < cds.length; pass++) {
     const targets = cds.flatMap((cd) => cdTargets(cd, folders) ?? []);
     const next = [...new Set([...folders, ...targets])];
+    if (next.length > MOST_FOLDERS) return null;
     if (next.length === folders.length) break;
     folders = next;
   }
@@ -515,13 +527,15 @@ const folderPlaces = (folders) => folders.map((path) => ({ path, isNonCode: fals
 // The places each search in a read command may read, from the folders it starts in. A command
 // whose places cannot be told is judged by the fallback: the folders it may run in and those the
 // whole Bash command started in. When a `cd` anywhere in it moves where the reading cannot tell,
-// the folder is lost, and every search in it is judged by the fallback.
+// or its `cd`s reach too many folders to follow, the folder is lost, and every search in it is
+// judged by the fallback.
 function placesOfTokens(tokens, startFolders, context) {
   const commands = simpleCommands(tokens);
   const lineStart = context.lineStart ?? startFolders;
-  const folders = lineFolders(tokens, startFolders);
+  const reached = lineFolders(tokens, startFolders);
+  const folders = reached ?? startFolders;
   const fallback = [...new Set([...folders, ...lineStart])];
-  const isLost = Boolean(context.isLost) || movesUnplaced(tokens);
+  const isLost = Boolean(context.isLost) || !reached || movesUnplaced(tokens);
   const here = { ...context, lineStart, fallback, isLost };
   return commands.flatMap((_, index) => [
     ...nestedPlaces(commands, index, folders, here),
@@ -552,7 +566,7 @@ function withRunners(tokens, context) {
 // here-document a shell on the line may read is read as commands.
 function nestedPlaces(commands, index, folders, context) {
   const command = commands[index];
-  const skipped = (text) => (startsSearch(text) ? folderPlaces(context.fallback) : []);
+  const skipped = (text) => (namesSearch(text) ? folderPlaces(context.fallback) : []);
   const documents = command.documents.flatMap((document) => {
     if (context.hasShellInput) return textPlaces(document.body, folders, context);
     const mayRun = context.runsDocuments || PIPES.includes(commands[index + 1]?.operator);
@@ -566,27 +580,23 @@ function nestedPlaces(commands, index, folders, context) {
   ];
 }
 
-// A shell that reads its commands from its input.
-function isShellInput(words) {
-  const [name = "", ...rest] = unwrap(programOf(words));
-  return isShell(name) && !rest.some((word) => /^-[a-z]*c$/.test(word));
-}
+// A shell named by any word of a command that reads its commands from its input.
+const isShellInput = (words) => words.some((word, at) => isShell(word)
+  && !words.slice(at + 1).some(isScriptOption));
 
 const DOCUMENT_RUNNERS = ["source", ".", "eval", ...COMMAND_RUNNERS];
 // Whether a command may run the text of a here-document anywhere on its line, its substitutions
-// included, or a file the line wrote one into: a shell, a program that runs command lines, one
-// named by its path, or one whose name the reading cannot tell. A here-document piped to another
-// command may run there too.
-function runsDocument(words) {
-  const [name = ""] = unwrap(programOf(words));
-  return hasMarker(name) || isShell(name) || DOCUMENT_RUNNERS.includes(name) || /[\\/]/.test(name);
-}
+// included, or a file the line wrote one into: any word of it that names a shell, a program that
+// runs command lines, a program by its path, or one the reading cannot tell. A here-document piped
+// to another command may run there too.
+const runsDocument = (words) => words.some((word) => hasMarker(word) || isShell(word)
+  || DOCUMENT_RUNNERS.includes(word) || /[\\/]/.test(word));
 
 // The places a script another shell runs reads.
 function textPlaces(text, folders, context) {
   const tokens = readCommand(text);
   if (tokens) return placesOfTokens(tokens, folders, withRunners(tokens, context));
-  return startsSearch(text) ? folderPlaces(context.fallback ?? folders) : [];
+  return namesSearch(text) ? folderPlaces(context.fallback ?? folders) : [];
 }
 
 // The places one simple command's search reads. A search that reads only its input reads no file
@@ -596,12 +606,14 @@ function textPlaces(text, folders, context) {
 // folder is lost.
 function commandPlaces(commands, index, folders, context) {
   const command = commands[index];
-  const script = shellString(command.words);
-  if (script?.includes(UNKNOWN)) return context.isFirstAnswer ? folderPlaces(context.fallback) : [];
+  const runs = context.isFirstAnswer ? runsSearch : runsWrappedSearch;
+  const script = runs(command.words) ? undefined : shellString(command.words);
+  if (script?.includes(UNKNOWN)) {
+    return context.isFirstAnswer || namesSearch(script) ? folderPlaces(context.fallback) : [];
+  }
   if (script !== undefined) return textPlaces(script, folders, context);
   const mayRunQuoted = context.isFirstAnswer || context.hasShellInput
-    || COMMAND_RUNNERS.includes(unwrap(command.words)[0]);
-  const runs = context.isFirstAnswer ? runsSearch : runsWrappedSearch;
+    || command.words.some((word) => COMMAND_RUNNERS.includes(word));
   if (mayRunQuoted && command.quoted.some(namesSearch)) return folderPlaces(context.fallback);
   if (!runs(command.words)) return [];
   const searches = unwrap(command.words);
