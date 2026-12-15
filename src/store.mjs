@@ -266,7 +266,7 @@ function walk(root, folder, out) {
 // (files git ignores but the work reads, such as generated typings), minus `exclude`.
 // A folder an include walks must really sit in the repo: one reached through a
 // symlink that points outside is skipped.
-function realInside(root, folder) {
+export function realInside(root, folder) {
   try {
     const real = realpathSync(join(root, folder));
     const base = realpathSync(root);
