@@ -48,15 +48,13 @@ export function newestTranscript(root) {
 
 // The session's tool calls in order, each with its result text, whether a result was recorded and
 // whether it is an error,
-// the time it was made and the time its result was recorded (`at` and `doneAt`, whole epoch
-// milliseconds, or null when the row has no readable timestamp)
+// the time it was made (whole epoch milliseconds, or null when the row has no readable timestamp)
 // and the id of the model response that made it. A helper's transcript holds only side-chain rows,
 // so `helper` keeps them. Calls come only from assistant rows and results only from user rows:
 // other rows, such as a later copy of a request, can repeat a result blanked to a placeholder.
 function calls(transcript, { helper = false } = {}) {
   const seq = [];
   const results = new Map();
-  const resultTimes = new Map();
   const failed = new Set();
   // Most transcripts never call FindWright; one scan of the bytes skips parsing them.
   if (!fileIncludes(transcript, "mcp__findwright__")) return seq;
@@ -76,14 +74,12 @@ function calls(transcript, { helper = false } = {}) {
       if (part?.type === "tool_result" && row.type === "user") {
         const c = part.content;
         results.set(part.tool_use_id, Array.isArray(c) ? c.map((x) => x.text ?? "").join("\n") : String(c ?? ""));
-        resultTimes.set(part.tool_use_id, time);
         if (part.is_error) failed.add(part.tool_use_id);
       }
     }
   }
   return seq.map((c) => ({
     ...c, result: results.get(c.id) ?? "", answered: results.has(c.id), failed: failed.has(c.id),
-    doneAt: resultTimes.get(c.id) ?? null,
   }));
 }
 
@@ -161,71 +157,50 @@ function wholeFileLines(open) {
   return lines.length > 0 && lines.length < READ_LINES ? lines : null;
 }
 
-// The tools that change a file in place; only an Edit or a MultiEdit says how.
+// The tools that change a file in place.
 const CHANGE_TOOLS = { Edit: "file_path", MultiEdit: "file_path", Write: "file_path", NotebookEdit: "notebook_path" };
 
-// Each file's changes by the session, by its open key, in order: `{ index, edits, doneAt }`, with
-// `edits` the replacements of an Edit or MultiEdit, or null for a change no undo can reverse, such
-// as a Write, or an edit whose result was never recorded and so may or may not have been made, and
-// `doneAt` when its result was recorded. An edit that failed changed nothing.
+// Where in the session each file was changed, by its open key: the index of every call of a change
+// tool on it, failed or not, since a failed or unanswered one may still have written part of it.
 function changesByFile(root, sessionCalls) {
   const changes = new Map();
   sessionCalls.forEach((call, index) => {
     const file = call.input[CHANGE_TOOLS[call.name]];
-    if (typeof file !== "string" || !file || call.failed) return;
-    const edits = call.name === "Edit" ? [call.input] : call.name === "MultiEdit" ? call.input.edits : null;
+    if (typeof file !== "string" || !file) return;
     const key = openKey(root, file);
-    changes.set(key, [...(changes.get(key) ?? []),
-      { index, edits: call.answered && Array.isArray(edits) ? edits : null, doneAt: call.doneAt }]);
+    changes.set(key, [...(changes.get(key) ?? []), index]);
   });
   return changes;
 }
 
-// The text before `changes` ran, undone newest first the way an undo log unwinds, with every line
-// ending as a bare LF; null when one cannot be undone exactly: a change of unknown shape, an edit
-// that replaced every copy or removed its text, or a new text the file does not hold exactly once.
-function undoChanges(text, changes) {
-  const lf = (value) => value.replaceAll("\r\n", "\n");
-  let before = lf(text);
-  for (const { edits } of [...changes].reverse()) {
-    if (!edits) return null;
-    for (const edit of [...edits].reverse()) {
-      if (typeof edit?.old_string !== "string" || typeof edit.new_string !== "string") return null;
-      const [old, now] = [lf(edit.old_string), lf(edit.new_string)];
-      const at = before.indexOf(now);
-      if (edit.replace_all === true || !now || at < 0 || before.includes(now, at + 1)) return null;
-      before = before.slice(0, at) + old + before.slice(at + now.length);
-    }
-  }
-  return before;
-}
+// How long before the open the file must have been last modified for its modified time to prove it
+// unchanged since: FAT keeps that time in 2 s steps, the coarsest of the common file systems, so a
+// write just after the open can carry a time up to 2 s before it.
+const SETTLED_MS = 2000;
 
-// The opened file's lines as the session found it on opening it: the file as the index reads it
-// now, with the session's changes since the open undone. The file on disk is trusted only when it
-// was last modified before the last moment its content is known: the open itself, or else the end
-// of the session's last recorded change to it. A modification at that same moment or later came
-// from something the transcript does not record, such as a shell command, a helper or a formatter.
-// Null when that cannot be told for sure: such a modification, a moment with no readable time, a
-// file that is not a regular file inside the folder it was placed in (a symlink can point anywhere,
-// and a pipe never ends), or a change that cannot be undone.
-function linesAtOpen(open, place, later) {
-  const known = later.length ? later.at(-1).doneAt : open.at;
-  if (known === null || !realInside(place.root, place.path)) return null;
+// The opened file's lines as the session found it on opening it, or null when that cannot be told
+// for sure. The file as the index reads it now is that file only when the session changed nothing
+// in it from the open on and it was last modified safely before the open, so nothing has written
+// it since: no edit of the session's, and no shell command, helper or other session either. A file
+// that is not a regular file inside the folder it was placed in is never read, since a symlink can
+// point anywhere and a pipe never ends.
+function linesAtOpen(open, place, isChangedFromOpen) {
+  if (isChangedFromOpen || open.at === null || !realInside(place.root, place.path)) return null;
   try {
     const stat = lstatSync(join(place.root, place.path));
-    if (!stat.isFile() || stat.mtimeMs >= known) return null;
+    if (!stat.isFile() || stat.mtimeMs > open.at - SETTLED_MS) return null;
     const text = readText(place.root, place.path, stat.size);
-    const before = text === null ? null : undoChanges(text, later);
-    return before === null ? null : before.split("\n");
+    return text === null ? null : text.split(/\r?\n/);
   } catch {
     return null;
   }
 }
 
 // Every line the opened file held when the session opened it: the session's read of the whole
-// file, which is the file at that moment, or else the file as the session found it (linesAtOpen).
-// Null when neither can say.
-const knownLines = (open, place, later) => wholeFileLines(open) ?? linesAtOpen(open, place, later);
+// file, which is the file at that moment, or else the file on disk when it provably still is
+// (linesAtOpen). Null when neither can say.
+const knownLines = (open, place, isChangedFromOpen) =>
+  wholeFileLines(open) ?? linesAtOpen(open, place, isChangedFromOpen);
 
 // How long the patterns of one search may take on the opened file's path and lines.
 const MATCH_MS = 200;
@@ -321,10 +296,9 @@ export function scoredSearches(transcript, root, { helper = false } = {}) {
     // An open where none of the run's searches ran leaves the run to the open it was looking for.
     const place = placeOfOpen(run, root, input);
     if (!place?.searches.length || !isFirstOpen) continue;
-    // An edit as the first open changed the file too, so the file the session found is from before it.
-    const later = (changes.get(openKey(place.root, place.path)) ?? [])
-      .filter((change) => change.index >= index);
-    if (lookedFor(place.searches, place.path, () => knownLines(call, place, later))) {
+    // An edit as the first open changed the file too, so it counts as a change from the open on.
+    const isChangedFromOpen = (changes.get(openKey(place.root, place.path)) ?? []).some((at) => at >= index);
+    if (lookedFor(place.searches, place.path, () => knownLines(call, place, isChangedFromOpen))) {
       const lookup = scoreRun(place.searches, place.path, call);
       out.push(place.root === root ? lookup : { ...lookup, repo: place.root });
     }

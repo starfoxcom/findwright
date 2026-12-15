@@ -229,18 +229,17 @@ test("a run of complete regex answers scores a file it named, or one not known t
   writeFileSync(join(root, "holds.mjs"), "const q = 1;\n");
   // Each edited file holds what the session's edit left in it.
   writeFileSync(join(root, "renamed.mjs"), "export const renamed = 1;\n");
-  writeFileSync(join(root, "gone.mjs"), "const gone = 1;\n");
   writeFileSync(join(root, "added.mjs"), "export const plain = 1;\nconst q = 2;\n");
   writeFileSync(join(root, "later.mjs"), "export const plain = 1;\n");
-  writeFileSync(join(root, "retouched.mjs"), "export const plain = 1;\nconst q = 2;\n");
-  // The files were last written before the session, as a session finds them; the two named below
-  // were written again after the open or after the session's own edit, by something it did not record.
+  writeFileSync(join(root, "fresh.mjs"), "export const plain = 1;\n");
+  // The files were last written well before the session, as a session finds them, except
+  // later.mjs, written again after the open, and fresh.mjs, written just before it.
   const aMinuteAgo = new Date(Date.now() - 60 * 1000);
-  for (const name of ["plain.mjs", "holds.mjs", "renamed.mjs", "gone.mjs", "added.mjs"]) {
+  for (const name of ["plain.mjs", "holds.mjs", "renamed.mjs", "added.mjs"]) {
     utimesSync(join(root, name), aMinuteAgo, aMinuteAgo);
   }
   const anHourOn = new Date(Date.now() + 60 * 60 * 1000);
-  for (const name of ["later.mjs", "retouched.mjs"]) utimesSync(join(root, name), anHourOn, anHourOn);
+  utimesSync(join(root, "later.mjs"), anHourOn, anHourOn);
   const edit = (id, name, old, now) =>
     [id, "Edit", { file_path: join(root, name), old_string: old, new_string: now }, "ok"];
   const addQ = (id) => edit(id, "added.mjs", "plain = 1;", "plain = 1;\nconst q = 2;");
@@ -277,28 +276,21 @@ test("a run of complete regex answers scores a file it named, or one not known t
       ["2", "Edit", { file_path: join(root, "a.mjs") }, "The file was updated."]], miss],
     ["a part read of a file that holds none of the text is not scored",
       [search("1", { patterns: ["q"] }, "No matches."), read("2", { name: "plain.mjs", input: { offset: 1 } })], []],
-    ["an edit of a file that holds none of the text is not scored",
-      [search("1", { patterns: ["q"] }, "No matches."), edit("2", "renamed.mjs", "plain", "renamed")], []],
+    ["an edit as the first open leaves a file the session changed, so it is scored",
+      [search("1", { patterns: ["q"] }, "No matches."), edit("2", "renamed.mjs", "plain", "renamed")],
+      [{ hit: false, wanted: "renamed.mjs" }]],
     ["a part read of a file that holds the text is scored", [search("1", { patterns: ["q"] }, "No matches."),
       read("2", { name: "holds.mjs", input: { offset: 1 } })], [{ hit: false, wanted: "holds.mjs" }]],
-    ["text an edit took out of the file still counts as held",
-      [search("1", { patterns: ["q"] }, "No matches."), edit("2", "gone.mjs", "const q", "const gone")],
-      [{ hit: false, wanted: "gone.mjs" }]],
-    ["text the session added after a part read is not held", [search("1", { patterns: ["q"] }, "No matches."),
-      read("2", { name: "added.mjs", input: { offset: 1 } }), addQ("3")], []],
+    ["a part read followed by the session's edit is scored", [search("1", { patterns: ["q"] }, "No matches."),
+      read("2", { name: "added.mjs", input: { offset: 1 } }), addQ("3")], [{ hit: false, wanted: "added.mjs" }]],
     ["text the session added after a whole read is not held", [search("1", { patterns: ["q"] }, "No matches."),
       read("2", { name: "added.mjs", text: "export const plain = 1;" }), addQ("3")], []],
     ["a file something else changed after the open is scored", [search("1", { patterns: ["q"] }, "No matches."),
       read("2", { name: "later.mjs", input: { offset: 1 } }),
       ["3", "Bash", { command: "make" }, "ok", false, new Date(Date.now() + 2 * 60 * 60 * 1000)]],
       [{ hit: false, wanted: "later.mjs" }]],
-    ["a file something else changed after the session's edit is scored",
-      [search("1", { patterns: ["q"] }, "No matches."), read("2", { name: "retouched.mjs", input: { offset: 1 } }),
-        edit("3", "retouched.mjs", "plain = 1;", "plain = 1;\nconst q = 2;")],
-      [{ hit: false, wanted: "retouched.mjs" }]],
-    ["an edit that cannot be undone leaves the file scored", [search("1", { patterns: ["q"] }, "No matches."),
-      read("2", { name: "plain.mjs", input: { offset: 1 } }), edit("3", "plain.mjs", "a", "absent")],
-      [{ hit: false, wanted: "plain.mjs" }]],
+    ["a file written less than 2 s before the open is scored", [search("1", { patterns: ["q"] }, "No matches."),
+      read("2", { name: "fresh.mjs", input: { offset: 1 } })], [{ hit: false, wanted: "fresh.mjs" }]],
     ["an answer cut short is scored",
       [search("1", { patterns: ["q"] }, "b.mjs\n  3: q\n(more matches; narrow the search)"), read("2")], miss],
     ["an answer stopped by the time limit is scored",
