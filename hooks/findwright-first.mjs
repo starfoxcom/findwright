@@ -345,7 +345,9 @@ function placesOfWord(folder, word) {
   const last = parts.at(-1);
   const tail = last.slice(Math.max(last.lastIndexOf(WILDCARD) + 2, last.lastIndexOf(UNKNOWN) + 1));
   if (isNonCodeName(`name${tail}`)) return [{ path: folder, isNonCode: true }];
-  if (parts.slice(0, -1).some((part) => part.includes(UNKNOWN))) return null;
+  if (parts.slice(0, -1).some((part) => part.includes(UNKNOWN)) || parts[0].startsWith(UNKNOWN)) {
+    return null;
+  }
   const base = absolutePath(folder, parts.slice(0, marked).join("") || ".");
   if (!base) return null;
   if (marked === parts.length - 1 && !last.includes(UNKNOWN) && SIMPLE_GLOB.test(last)) {
@@ -466,20 +468,20 @@ function cdTargets([name, ...args], folders) {
 // folders it may leave as they are. One in a pipe or behind `&` runs in a subshell and moves
 // nothing. `seen` collects every folder a command may run in, which a `;`, `&`, `||`, `)` or line
 // break goes back to.
-function nextFolders(commands, index, folders, seen) {
+function nextFolders(commands, index, folders, seen, startFolders) {
   const { words, operator } = commands[index];
   if (!["cd", "pushd", "popd"].includes(words[0])) return folders;
   const after = commands[index + 1]?.operator;
   if (PIPES.includes(operator) || PIPES.includes(after) || after === "&") return folders;
   const targets = cdTargets(words, folders);
-  const mayBeSkipped = operator === "&&" || operator === "||";
+  const mayBeSkipped = operator === "&&" || operator === "||" || commands[index].isStructured;
   if (targets && !mayBeSkipped && targets.every(isFolder)) {
     seen.splice(0, seen.length, ...targets);
     return targets;
   }
   if (targets) seen.push(...targets);
   if (after === "&&" && !mayBeSkipped && targets) return targets;
-  return [...new Set([...folders, ...(targets ?? seen)])];
+  return [...new Set([...folders, ...(targets ?? [...seen, ...startFolders])])];
 }
 
 const ENDS_CHAIN = [";", "\n", "&", "||", ")"];
@@ -493,28 +495,42 @@ const folderPlaces = (folders) => folders.map((path) => ({ path, isNonCode: fals
 // whose places cannot be told is judged by the folders it runs in.
 function placesOfTokens(tokens, startFolders, context) {
   const commands = simpleCommands(tokens);
+  const hasShellInput = commands.some(({ words }) => isShellInput(words));
   const seen = [...startFolders];
   const places = [];
   let folders = startFolders;
   for (let index = 0; index < commands.length; index++) {
     if (ENDS_CHAIN.includes(commands[index].operator)) folders = [...new Set(seen)];
-    places.push(...nestedPlaces(commands[index], folders, context));
-    places.push(...commandPlaces(commands, index, folders, context));
-    folders = nextFolders(commands, index, folders, seen);
+    const here = { ...context, fallback: [...new Set([...folders, ...startFolders])], hasShellInput };
+    places.push(...nestedPlaces(commands[index], folders, here));
+    places.push(...commandPlaces(commands, index, folders, here));
+    folders = nextFolders(commands, index, folders, seen, startFolders);
   }
   return places;
 }
 
 // The places read by the commands a substitution runs, and by a here-document a shell runs.
+// Text the reading skips (an expansion's operand, arithmetic, a here-document whose expansions
+// run) is judged by the folders the line may run in when it names a search. A here-document a
+// shell on the line may read is read as commands.
 function nestedPlaces(command, folders, context) {
-  const [name = "", ...rest] = unwrap(command.words);
-  const isShellInput = SHELLS.includes(name) && !rest.some((word) => /^-[a-z]*c$/.test(word));
-  const texts = isShellInput ? command.documents.map((document) => document.body) : [];
+  const skipped = (text) => (startsSearch(text) ? folderPlaces(context.fallback) : []);
+  const documents = command.documents.flatMap((document) => {
+    if (context.hasShellInput) return textPlaces(document.body, folders, context);
+    return document.expands ? skipped(document.body) : [];
+  });
   return [
     ...command.nested.flatMap((tokens) => (tokens ? placesOfTokens(tokens, folders, context)
-      : folderPlaces(context.isFirstAnswer ? folders : []))),
-    ...texts.flatMap((text) => textPlaces(text, folders, context)),
+      : folderPlaces(context.isFirstAnswer ? context.fallback : []))),
+    ...command.unread.flatMap(skipped),
+    ...documents,
   ];
+}
+
+// A shell that reads its commands from its input.
+function isShellInput(words) {
+  const [name = "", ...rest] = unwrap(words);
+  return SHELLS.includes(name) && !rest.some((word) => /^-[a-z]*c$/.test(word));
 }
 
 function textPlaces(text, folders, context) {
@@ -529,18 +545,19 @@ function textPlaces(text, folders, context) {
 function commandPlaces(commands, index, folders, context) {
   const command = commands[index];
   const script = shellString(command.words);
+  if (script?.includes(UNKNOWN)) return context.isFirstAnswer ? folderPlaces(context.fallback) : [];
   if (script !== undefined) return textPlaces(script, folders, context);
   const isRunner = COMMAND_RUNNERS.includes(unwrap(command.words)[0]);
   const namesQuoted = isRunner && command.quoted.some(namesSearch);
   const runs = context.isFirstAnswer ? runsSearch : runsWrappedSearch;
-  if (namesQuoted) return folderPlaces(folders);
+  if (namesQuoted) return folderPlaces(context.fallback);
   if (!runs(command.words)) return [];
   const searches = unwrap(command.words);
   const isFilter = readsInput(command) && isInputSearch(searches);
   return folders.flatMap((folder) => {
     const read = isFilter ? inputPlaces(commands, index, folder)
       : placesRead(command.words, folder);
-    return read ?? [{ path: folder, isNonCode: false }];
+    return read ?? folderPlaces(context.fallback);
   });
 }
 

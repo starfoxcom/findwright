@@ -44,6 +44,7 @@ class Reader {
     this.commandWords = [];
     this.pendingDocuments = [];
     this.depth = 0;
+    this.compound = 0;
     this.isAnsiQuote = false;
   }
 
@@ -77,8 +78,16 @@ class Reader {
     this.isQuoted = false;
   }
 
+  // A variable set where Bash may skip it or runs it in a subshell (inside a group, a compound
+  // command, or after `&&`, `||` or a pipe) is unknown afterwards.
   endCommand() {
-    recordAssignments(this.commandWords, this.variables);
+    const operator = this.tokens.findLast((token) => token.operator)?.operator;
+    const isConditional = this.depth > 0 || this.compound > 0 || this.isNested
+      || ["&&", "||", "|", "|&"].includes(operator);
+    recordAssignments(this.commandWords, this.variables, isConditional);
+    const rest = withoutReserved(this.commandWords);
+    const leading = this.commandWords.slice(0, this.commandWords.length - rest.length);
+    this.compound = Math.max(0, this.compound + compoundDelta(leading, rest[0]));
     this.commandWords = [];
   }
 
@@ -194,7 +203,8 @@ class Reader {
     const match = /^(?:'([^']*)'|"([^"]*)"|([^\s;&|<>()]+))/.exec(this.rest());
     if (!match) return null;
     const delimiter = (match[1] ?? match[2] ?? match[3]).replace(/\\/g, "");
-    const document = { body: "", delimiter, stripsTabs };
+    // An unquoted delimiter leaves the body's expansions, substitutions included, to run.
+    const document = { body: "", delimiter, stripsTabs, expands: match[3] !== undefined && !match[3].includes("\\") };
     this.pendingDocuments.push(document);
     this.tokens.push({ document });
     this.at += match[0].length;
@@ -287,6 +297,7 @@ class Reader {
     const braced = /^\$\{([^}]*)\}/.exec(rest);
     const plain = NAME.exec(rest.slice(1));
     const name = braced ? (NAME.exec(braced[1])?.[0] === braced[1] ? braced[1] : null) : plain?.[0];
+    if (braced && !name) this.tokens.push({ unread: braced[1] });
     this.append(name ? valueOf(name, this.variables, isInQuotes) : UNKNOWN);
     this.at += braced ? braced[0].length : 1 + (plain?.[0].length ?? 1);
     return true;
@@ -297,6 +308,7 @@ class Reader {
     for (let at = this.at + 1; at < this.command.length; at++) {
       if (this.command[at] === "(") depth++;
       if (this.command[at] === ")" && --depth === 0) {
+        this.tokens.push({ unread: this.command.slice(this.at, at + 1) });
         this.append(UNKNOWN);
         this.at = at + 1;
         return true;
@@ -349,16 +361,17 @@ function valueOf(name, variables, isInQuotes) {
 }
 
 // `NAME=value` words that make up a whole simple command set a variable for the commands after it.
-// A loop or `read` leaves its variables unknown, apart from what a loop's words show.
-function recordAssignments(words, variables) {
+// A loop, `read` or `unset` leaves its variables unknown, apart from what a loop's words show.
+function recordAssignments(words, variables, isConditional) {
   const rest = withoutReserved(words);
   if (rest[0] === "for" || rest[0] === "select") {
     const value = loopValue(rest.slice(3), rest[2] === "in");
     if (NAME.test(rest[1] ?? "")) variables.set(rest[1], value);
     return;
   }
-  if (rest[0] === "read") {
-    for (const word of rest.slice(1)) if (!word.startsWith("-")) variables.set(word, null);
+  const command = rest.findIndex((word) => !/^[A-Za-z_]\w*=/.test(word));
+  if (["read", "unset"].includes(rest[command])) {
+    for (const word of rest.slice(command + 1)) if (NAME.test(word)) variables.set(word, null);
     return;
   }
   const isDeclaration = DECLARATIONS.includes(rest[0]);
@@ -366,9 +379,21 @@ function recordAssignments(words, variables) {
   if (!settings.length || !settings.every((word) => /^[A-Za-z_]\w*=/.test(word))) return;
   for (const word of settings) {
     const [name, value] = word.split(/=(.*)/s);
-    variables.set(name, value.includes(UNKNOWN) ? null : value);
+    variables.set(name, isConditional || value.includes(UNKNOWN) ? null : value);
   }
 }
+
+// How a command's first word changes the depth of compound commands: `if`, a loop, `case` and
+// `{` open one, and `fi`, `done`, `esac` and `}` close one.
+function compoundChange(word) {
+  if (["if", "while", "until", "{"].includes(word)) return 1;
+  return ["fi", "done", "esac", "}"].includes(word) ? -1 : 0;
+}
+
+// The change made by a command's reserved words before its program and by its program, where
+// `for`, `select` and `case`, which take words of their own, open one too.
+const compoundDelta = (leading, program) => leading.reduce((sum, word) => sum + compoundChange(word), 0)
+  + (["for", "select", "case"].includes(program) ? 1 : 0);
 
 // What a loop variable's value is known to be: the one word a loop goes over, or, when every
 // word ends in the same extension, an unknown name with that extension, so a path built from it
@@ -400,14 +425,19 @@ export function readCommand(command, variables = new Map()) {
 // is dropped, since output written to a file is no file read. A target never crosses an operator.
 export function simpleCommands(tokens) {
   const newCommand = (operator) => ({
-    operator, words: [], quoted: [], inputs: [], documents: [], nested: [], readsText: false,
+    operator, words: [], quoted: [], inputs: [], documents: [], nested: [], unread: [],
+    readsText: false, isStructured: false, leading: [],
   });
   const commands = [newCommand(null)];
   let nextWord = null;
+  let depth = 0;
+  let compound = 0;
   for (const token of tokens) {
     const command = commands.at(-1);
     if (token.operator) {
-      commands.push(newCommand(token.operator));
+      depth = Math.max(0, depth + (token.operator === "(" ? 1 : token.operator === ")" ? -1 : 0));
+      compound = Math.max(0, compound + compoundDelta(command.leading, command.words[0]));
+      commands.push({ ...newCommand(token.operator), isStructured: depth > 0 || compound > 0 });
       nextWord = null;
     } else if ("redirect" in token) nextWord = token.redirect ? "drop" : null;
     else if (token.input) nextWord = "input";
@@ -416,11 +446,15 @@ export function simpleCommands(tokens) {
       command.documents.push(token.document);
       command.readsText = true;
     } else if ("nested" in token) command.nested.push(token.nested);
+    else if ("unread" in token) command.unread.push(token.unread);
     else if (nextWord) {
       if (nextWord === "input") command.inputs.push(token.word);
       if (nextWord === "text") command.readsText = true;
       nextWord = null;
-    } else if (command.words.length || token.isQuoted || !RESERVED.includes(token.word)) {
+    } else if (!command.words.length && !token.isQuoted && RESERVED.includes(token.word)) {
+      command.leading.push(token.word);
+      if (compoundChange(token.word) > 0) command.isStructured = true;
+    } else {
       command.words.push(token.word);
       if (token.isQuoted) command.quoted.push(token.word);
     }
