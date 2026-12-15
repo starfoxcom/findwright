@@ -9,7 +9,7 @@ import { find } from "./find.mjs";
 import { fileIncludes, linesOf } from "./lines.mjs";
 import { absoluteOr, claudeConfigDir } from "./paths.mjs";
 import { searchBudget, sessionPattern } from "./query.mjs";
-import { checkOwnFolder, configChangedAt, globFilter, UNREADABLE } from "./store.mjs";
+import { checkOwnFolder, configChangedAt, globFilter, readText, UNREADABLE } from "./store.mjs";
 import { estimateSaving, helperTranscripts, mergeGroups, searchGroups } from "./savings.mjs";
 
 const SEARCH_TOOL = /^mcp__findwright__(find|search)$/;
@@ -157,6 +157,43 @@ function wholeFileLines(open) {
   return lines.length > 0 && lines.length < READ_LINES ? lines : null;
 }
 
+// The file's lines as the index reads it now, or null when it is gone, too large or binary.
+function linesOnDisk(root, path) {
+  try {
+    const text = readText(root, path, statSync(join(root, path)).size);
+    return text === null ? null : text.split(/\r?\n/);
+  } catch {
+    return null;
+  }
+}
+
+// The lines each file lost to the session's edits, by its open key, whenever in the session they
+// ran: a file that held the searched text until an edit took it out still held it.
+function editedAway(root, sessionCalls) {
+  const removed = new Map();
+  for (const call of sessionCalls) {
+    if (call.name !== "Edit" && call.name !== "MultiEdit") continue;
+    const file = call.input.file_path;
+    if (typeof file !== "string" || !file) continue;
+    const edits = call.name === "Edit" ? [call.input] : call.input.edits;
+    const lines = (Array.isArray(edits) ? edits : []).map((edit) => edit?.old_string)
+      .filter((old) => typeof old === "string").flatMap((old) => old.split(/\r?\n/));
+    const key = openKey(root, file);
+    removed.set(key, [...(removed.get(key) ?? []), ...lines]);
+  }
+  return removed;
+}
+
+// Every line the opened file is known to have held: the session's read of the whole file, the
+// file as the index reads it now, and what the session's edits took out of it. Null when neither
+// the read nor the file itself can say, since edits alone show only part of a file.
+function knownLines(open, place, removed) {
+  const sources = [wholeFileLines(open), linesOnDisk(place.root, place.path)];
+  if (sources.every((lines) => lines === null)) return null;
+  const editedOut = removed.get(openKey(place.root, place.path)) ?? [];
+  return [...sources.flatMap((lines) => lines ?? []), ...editedOut];
+}
+
 // How long the patterns of one search may take on the opened file's path and lines.
 const MATCH_MS = 200;
 
@@ -174,10 +211,10 @@ function mayMatch(search, lines) {
   });
 }
 
-// Whether one search shows it was not looking for `wanted`, judged only by what the session saw at
-// the time. A complete regex answer does when its globs left the file out, since the session chose
-// to look elsewhere, or when the session's read of the whole file right after shows no line and no
-// path a pattern matches, so the file holds none of the text. Anything else shows nothing.
+// Whether one search shows it was not looking for `wanted`. A complete regex answer does when its
+// globs left the file out, since the session chose to look elsewhere, or when no pattern matches
+// the path or any line the file is known to have held (`knownLines`), so the file holds none of the
+// text. A file that holds it was missed by the answer, and anything else shows nothing.
 function rulesOut(search, wanted, fileLines) {
   if (!isCompleteRegexAnswer(search)) return false;
   if (!covers(search, wanted)) return true;
@@ -187,9 +224,8 @@ function rulesOut(search, wanted, fileLines) {
 // Whether the run was a lookup of the file `open` opened: a `find` asks where something is, so the
 // next open is what it looked for, and so does any run that named the file or that not every
 // search rules out.
-function lookedFor(run, wanted, open) {
+function lookedFor(run, wanted, fileLines) {
   if (run.some((search) => answered(search.result).has(wanted))) return true;
-  const fileLines = wholeFileLines(open);
   return !run.every((search) => rulesOut(search, wanted, fileLines));
 }
 
@@ -228,7 +264,9 @@ export function scoredSearches(transcript, root, { helper = false } = {}) {
   const opened = new Set();
   let run = [];
   let callsSinceSearch = 0;
-  for (const call of calls(transcript, { helper })) {
+  const sessionCalls = calls(transcript, { helper });
+  const removed = editedAway(root, sessionCalls);
+  for (const call of sessionCalls) {
     // Every call, a search included, past WINDOW calls after the run's last search ends the run.
     if (run.length && ++callsSinceSearch > WINDOW) run = [];
     if (SEARCH_TOOL.test(call.name)) {
@@ -245,7 +283,7 @@ export function scoredSearches(transcript, root, { helper = false } = {}) {
     // An open where none of the run's searches ran leaves the run to the open it was looking for.
     const place = placeOfOpen(run, root, input);
     if (!place?.searches.length || !isFirstOpen) continue;
-    if (lookedFor(place.searches, place.path, call)) {
+    if (lookedFor(place.searches, place.path, knownLines(call, place, removed))) {
       const lookup = scoreRun(place.searches, place.path, call);
       out.push(place.root === root ? lookup : { ...lookup, repo: place.root });
     }

@@ -1,0 +1,3 @@
+### Changed
+
+- **The hit rate counts a regex search as a miss only when the file opened next really held the searched text.** A complete regex answer that left that file out used to count as a miss unless the session had read the whole file right after, so a partial read or an edit of a file that never held the text read as a failed search. The score now checks the file itself as the index reads it, along with any text the session's edits took out of it, and leaves the lookup out when none of it matches. A file that holds the text the answer left out still counts as a miss. On one project, the same 97 lookups go from 89% to 98%.
