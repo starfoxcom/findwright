@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Updating FindWright no longer rebuilds every project's index.** The index used to record the release that built it, so each new release, patches included, sent every file through indexing again on the first search after the update: 75 s on a project of 2,767 files. It now records an index format that changes only when indexing itself does, so a release that leaves indexing alone keeps every index as it is, and sessions still running an older release keep searching it. This release changes how the index is stamped, so each project rebuilds once more on its first search after updating ([#293](https://github.com/starfoxcom/findwright/issues/293)).
 - **The hit rate counts a regex search as a miss only when the file opened next really held the searched text.** A complete regex answer that left that file out used to count as a miss unless the session had read the whole file right after, so a partial read or an edit of a file that never held the text read as a failed search. The score now checks the file itself as the index reads it, along with any text the session's edits took out of it, and leaves the lookup out when none of it matches. A file that holds the text the answer left out still counts as a miss. On one project, the same 97 lookups go from 89% to 98% ([#291](https://github.com/starfoxcom/findwright/issues/291)).
 
 ### Fixed
