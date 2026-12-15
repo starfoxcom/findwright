@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.9.2] - 2026-12-15
+
+### Fixed
+- The search server no longer dies on Node 26 when a search ignores case or uses a pattern the linear regex engine cannot run (back-references, lookarounds, counts above 16). FindWright switched that engine on after Node had started, and on Node 26.13.1 on macOS that made the next such search abort the whole server, so Claude Code showed FindWright as failed for the rest of the session. The server and the CLI now start with the engine's flag on Node's command line: run the way setup registers them, they start themselves again with it, so nothing about the registration changes. `findwright hits` at session close runs the same way ([#284](https://github.com/starfoxcom/findwright/issues/284)).
+
 ## [2.9.1] - 2026-12-15
 
 ### Fixed
