@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { assess, fellShort, recordSession, scoredSearches, sinceFit, transcriptsOf } from "../src/hits.mjs";
@@ -62,12 +62,14 @@ function outsideFile(root) {
   return `${root[0].toUpperCase() === "Z" ? "Y" : "Z"}:/plugins/cache/skill/SKILL.md`;
 }
 
-const toolUse = (id, name, input) => JSON.stringify({
-  type: "assistant", timestamp: "2026-11-26T12:00:00.000Z",
+// Each call is made as it is written, after the files a test set up, as in a real session.
+const toolUse = (id, name, input, at = new Date()) => JSON.stringify({
+  type: "assistant", timestamp: at.toISOString(),
   message: { id: `r-${id}`, content: [{ type: "tool_use", id, name, input }] },
 });
 const toolResult = (id, text, isError = false) => JSON.stringify({
-  type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: text, is_error: isError }] },
+  type: "user", timestamp: new Date().toISOString(),
+  message: { content: [{ type: "tool_result", tool_use_id: id, content: text, is_error: isError }] },
 });
 
 test("a file opened outside the repo is skipped and the next one inside is scored", () => {
@@ -161,12 +163,12 @@ test("only lookups in this repo decide whether its sessions fell short", () => {
 });
 
 // The session's scored searches as `[{ hit, wanted }]`, from calls written as
-// [id, tool, input, result, failed].
+// [id, tool, input, result, failed, at], each call made at `at`, or when it is written.
 function scoredOf(root, steps) {
   const transcript = join(root, "session.jsonl");
-  writeFileSync(transcript, steps.flatMap(([id, name, input, result, failed]) => (result === undefined
-    ? [toolUse(id, name, input)]
-    : [toolUse(id, name, input), toolResult(id, result, failed)])).join("\n"));
+  writeFileSync(transcript, steps.flatMap(([id, name, input, result, failed, at]) => (result === undefined
+    ? [toolUse(id, name, input, at)]
+    : [toolUse(id, name, input, at), toolResult(id, result, failed)])).join("\n"));
   return scoredSearches(transcript, root).map(({ hit, wanted }) => ({ hit, wanted }));
 }
 
@@ -225,8 +227,22 @@ test("a run of complete regex answers scores a file it named, or one not known t
   const root = repoFittedAt(new Date());
   writeFileSync(join(root, "plain.mjs"), "export const plain = 1;\n");
   writeFileSync(join(root, "holds.mjs"), "const q = 1;\n");
-  const edit = (id, old) =>
-    [id, "Edit", { file_path: join(root, "plain.mjs"), old_string: old, new_string: "x" }, "ok"];
+  // Each edited file holds what the session's edit left in it.
+  writeFileSync(join(root, "renamed.mjs"), "export const renamed = 1;\n");
+  writeFileSync(join(root, "added.mjs"), "export const plain = 1;\nconst q = 2;\n");
+  writeFileSync(join(root, "later.mjs"), "export const plain = 1;\n");
+  writeFileSync(join(root, "fresh.mjs"), "export const plain = 1;\n");
+  // The files were last written well before the session, as a session finds them, except
+  // later.mjs, written again after the open, and fresh.mjs, written just before it.
+  const aMinuteAgo = new Date(Date.now() - 60 * 1000);
+  for (const name of ["plain.mjs", "holds.mjs", "renamed.mjs", "added.mjs"]) {
+    utimesSync(join(root, name), aMinuteAgo, aMinuteAgo);
+  }
+  const anHourOn = new Date(Date.now() + 60 * 60 * 1000);
+  utimesSync(join(root, "later.mjs"), anHourOn, anHourOn);
+  const edit = (id, name, old, now) =>
+    [id, "Edit", { file_path: join(root, name), old_string: old, new_string: now }, "ok"];
+  const addQ = (id) => edit(id, "added.mjs", "plain = 1;", "plain = 1;\nconst q = 2;");
   const shown = (text) => text.split("\n").map((line, i) => `${i + 1}\t${line}`).join("\n");
   const read = (id, { name = "a.mjs", text = "export const a = 1;", input = {} } = {}) =>
     [id, "Read", { file_path: join(root, name), ...input }, shown(text)];
@@ -260,12 +276,21 @@ test("a run of complete regex answers scores a file it named, or one not known t
       ["2", "Edit", { file_path: join(root, "a.mjs") }, "The file was updated."]], miss],
     ["a part read of a file that holds none of the text is not scored",
       [search("1", { patterns: ["q"] }, "No matches."), read("2", { name: "plain.mjs", input: { offset: 1 } })], []],
-    ["an edit of a file that holds none of the text is not scored",
-      [search("1", { patterns: ["q"] }, "No matches."), edit("2", "plain")], []],
+    ["an edit as the first open leaves a file the session changed, so it is scored",
+      [search("1", { patterns: ["q"] }, "No matches."), edit("2", "renamed.mjs", "plain", "renamed")],
+      [{ hit: false, wanted: "renamed.mjs" }]],
     ["a part read of a file that holds the text is scored", [search("1", { patterns: ["q"] }, "No matches."),
       read("2", { name: "holds.mjs", input: { offset: 1 } })], [{ hit: false, wanted: "holds.mjs" }]],
-    ["text an edit took out of the file still counts as held",
-      [search("1", { patterns: ["q"] }, "No matches."), edit("2", "const q")], [{ hit: false, wanted: "plain.mjs" }]],
+    ["a part read followed by the session's edit is scored", [search("1", { patterns: ["q"] }, "No matches."),
+      read("2", { name: "added.mjs", input: { offset: 1 } }), addQ("3")], [{ hit: false, wanted: "added.mjs" }]],
+    ["text the session added after a whole read is not held", [search("1", { patterns: ["q"] }, "No matches."),
+      read("2", { name: "added.mjs", text: "export const plain = 1;" }), addQ("3")], []],
+    ["a file something else changed after the open is scored", [search("1", { patterns: ["q"] }, "No matches."),
+      read("2", { name: "later.mjs", input: { offset: 1 } }),
+      ["3", "Bash", { command: "make" }, "ok", false, new Date(Date.now() + 2 * 60 * 60 * 1000)]],
+      [{ hit: false, wanted: "later.mjs" }]],
+    ["a file written less than 2 s before the open is scored", [search("1", { patterns: ["q"] }, "No matches."),
+      read("2", { name: "fresh.mjs", input: { offset: 1 } })], [{ hit: false, wanted: "fresh.mjs" }]],
     ["an answer cut short is scored",
       [search("1", { patterns: ["q"] }, "b.mjs\n  3: q\n(more matches; narrow the search)"), read("2")], miss],
     ["an answer stopped by the time limit is scored",
@@ -285,6 +310,25 @@ test("a run of complete regex answers scores a file it named, or one not known t
   ];
   for (const [name, steps, expected] of cases) assert.deepEqual(scoredOf(root, steps), expected, name);
   rmSync(root, { recursive: true, force: true });
+});
+
+test("a file reached through a symlink is never read, so its lookup stays scored", (t) => {
+  const root = repoFittedAt(new Date());
+  const outside = mkdtempSync(join(tmpdir(), "findwright-outside-"));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  });
+  writeFileSync(join(outside, "target.mjs"), "export const plain = 1;\n");
+  try {
+    symlinkSync(join(outside, "target.mjs"), join(root, "linked.mjs"));
+  } catch {
+    t.skip("this system does not let the test make a symlink");
+    return;
+  }
+  const steps = [["1", "mcp__findwright__search", { patterns: ["q"] }, "No matches."],
+    ["2", "Read", { file_path: join(root, "linked.mjs"), offset: 1 }, "1\texport const plain = 1;"]];
+  assert.deepEqual(scoredOf(root, steps), [{ hit: false, wanted: "linked.mjs" }]);
 });
 
 test("assess gives a regex miss its own cause and no find limit to raise", () => {
