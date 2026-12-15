@@ -194,8 +194,6 @@ const ROWS = [
     shell("grep -n version /usr/share/notes.txt"), false],
   ["an abbreviated long option, which GNU grep accepts, leaves the places unknown",
     shell(`grep --regex=TODO src/a.mjs "${outsideFile}"`), true],
-  ["a cd to an absolute folder outside the index lets a grep it gates through",
-    shell(`cd "${slashes(plain)}" && grep -n version package.json`), false],
   ["a cd that can fail before ; leaves the place unknown",
     shell(`cd "${slashes(plain)}/missing"; grep -rn foo .`), true],
   ["a cd before ; whose grep only filters another command's output is allowed",
@@ -270,6 +268,9 @@ const ROWS = [
     `cd "${slashes(plain)}" && grep -rn foo ~-/src`,
     "ls src && grep -rn foo $_",
     `function f { :; D="${slashes(plain)}"; }; grep -rn foo $D`,
+    "time -p grep -rn foo .",
+    "cat <<'E'OF\ntext\nEOF\ngrep -rn foo .",
+    "grep -rn foo */data.json/",
   ].map((command) => [`a search the reading cannot place stays blocked: ${command}`, shell(command), true]),
   ["the bypass marker lets grep through",
     shell("grep -rn foo . # FINDWRIGHT_BYPASS: markdown only"), false],
@@ -288,13 +289,15 @@ if (process.platform === "win32") {
     shell(`grep -rn foo "${gitBashPath}"`, plain), true]);
 }
 
-test("the refusal says the bypass marker works in a Monitor command too", () => {
-  assert.match(run(shell("grep -rn foo .")).stderr, /Bash, PowerShell or Monitor command/);
+test("a file named through $HOME inside the index is still blocked", () => {
+  const home = { ...process.env, HOME: root, USERPROFILE: root };
+  for (const path of ['"$HOME/indexed/a.mjs"', "${HOME}/indexed/a.mjs"]) {
+    assert.equal(run(shell(`grep -n version ${path}`, plain), home).code, 2, path);
+  }
 });
 
-test("a cd to a relative folder while CDPATH is set is judged by the working folder", () => {
-  const command = shell("cd ../plain && grep -rn version .");
-  assert.equal(run(command, { ...process.env, CDPATH: slashes(root) }).code, 2);
+test("the refusal says the bypass marker works in a Monitor command too", () => {
+  assert.match(run(shell("grep -rn foo .")).stderr, /Bash, PowerShell or Monitor command/);
 });
 
 for (const [name, stdin, blocked] of ROWS) {

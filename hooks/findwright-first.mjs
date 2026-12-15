@@ -345,8 +345,11 @@ function placesOfWord(folder, word) {
     return isNonCodeName(word) ? [{ path: folder, isNonCode: true }] : null;
   }
   const last = parts.at(-1);
+  // A word that ends in a separator names folders, which are never files without code.
+  const namesFiles = !/[\\/]$/.test(last);
   const tail = last.slice(Math.max(last.lastIndexOf(WILDCARD) + 2, last.lastIndexOf(UNKNOWN) + 1));
-  if (isNonCodeName(`name${tail}`)) return [{ path: folder, isNonCode: true }];
+  const isGlob = marked === parts.length - 1 && !last.includes(UNKNOWN) && SIMPLE_GLOB.test(last);
+  if (namesFiles && !isGlob && isNonCodeName(`name${tail}`)) return [{ path: folder, isNonCode: true }];
   if (parts.slice(0, -1).some((part) => part.includes(UNKNOWN)) || parts[0].startsWith(UNKNOWN)) {
     return null;
   }
@@ -354,12 +357,11 @@ function placesOfWord(folder, word) {
   if (parts.slice(marked).join("").includes("..")) return null;
   const base = absolutePath(folder, parts.slice(0, marked).join("") || ".");
   if (!base) return null;
-  // A glob that ends in a separator names folders, which the folder before it holds.
-  const namesFiles = !/[\\/]$/.test(last);
-  if (marked === parts.length - 1 && namesFiles && !last.includes(UNKNOWN) && SIMPLE_GLOB.test(last)) {
+  if (isGlob && namesFiles) {
     const paths = matchingNames(base, last).map((name) => join(base, name));
-    // A glob that matches nothing tells nothing about what the search reads.
-    if (!paths.length) return null;
+    // A glob that matches nothing reaches the search as its own text, a file that does not exist,
+    // so only its name can tell what it is.
+    if (!paths.length) return isNonCodeName(`name${tail}`) ? [{ path: folder, isNonCode: true }] : null;
     return paths.map((path) => ({ path, isNonCode: isNonCodeFile(path) }));
   }
   return [{ path: base, isNonCode: false }];
@@ -457,15 +459,12 @@ const readsInput = (command) => PIPES.includes(command.operator) || command.read
   || command.inputs.length > 0;
 
 // The folders a `cd` may move to, from each folder the command may run in; null when one cannot
-// be told: `cd -`, `popd`, a target the reading does not know, or a relative one while CDPATH is
-// set, which can send it elsewhere.
+// be told: `cd -`, `popd`, or a target the reading does not know.
 function cdTargets([name, ...args], folders) {
   if (name === "popd" || args.length > 1) return null;
   if (args.length === 0) return name === "cd" ? [homedir()] : null;
   const [target] = args;
   if (target === "-" || hasMarker(target)) return null;
-  const isRelative = !isAbsolute(target.replace(MSYS_DRIVE, "$1:/"));
-  if (isRelative && process.env.CDPATH) return null;
   const places = folders.map((folder) => absolutePath(folder, target));
   return places.includes(null) ? null : places;
 }

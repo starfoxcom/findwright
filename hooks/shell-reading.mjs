@@ -29,8 +29,7 @@ const EXPANSION_START = /^\$[\w{([@*#?$!\-=~^+]/;
 const WORD_END = /^($|[ \t\n;&|<>()])/;
 // Words that open or close a compound command, and those that start a simple command without
 // being its program.
-const RESERVED = ["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "{", "}", "!",
-  "time"];
+const RESERVED = ["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "{", "}", "!"];
 
 class Reader {
   // `closesAt`: the reading ends at the `)` that closes a substitution.
@@ -181,11 +180,12 @@ class Reader {
   readDocumentStart(stripsTabs) {
     this.at += stripsTabs ? 3 : 2;
     while (this.command[this.at] === " " || this.command[this.at] === "\t") this.at++;
-    const match = /^(?:'([^']*)'|"([^"]*)"|([^\s;&|<>()]+))/.exec(this.rest());
+    // The delimiter is the whole word after quote removal; a word with any quoting in it leaves
+    // the body unexpanded, and an unquoted one leaves the body's expansions to run.
+    const match = /^(?:'[^']*'|"[^"]*"|\\.|[^\s;&|<>()'"\\])+/.exec(this.rest());
     if (!match) return null;
-    const delimiter = (match[1] ?? match[2] ?? match[3]).replace(/\\/g, "");
-    // An unquoted delimiter leaves the body's expansions, substitutions included, to run.
-    const document = { body: "", delimiter, stripsTabs, expands: match[3] !== undefined && !match[3].includes("\\") };
+    const delimiter = match[0].replace(/'([^']*)'|"([^"]*)"|\\(.)/g, "$1$2$3");
+    const document = { body: "", delimiter, stripsTabs, expands: !/['"\\]/.test(match[0]) };
     this.pendingDocuments.push(document);
     this.tokens.push({ document });
     this.at += match[0].length;
@@ -280,8 +280,10 @@ class Reader {
     const braced = /^\$\{([^}]*)\}/.exec(rest);
     if (rest[1] === "{" && (!braced || /[$`'"{\\]/.test(braced[1]))) return null;
     const plain = NAME.exec(rest.slice(1));
-    if (braced && NAME.exec(braced[1])?.[0] !== braced[1]) this.tokens.push({ unread: braced[1] });
-    this.append(UNKNOWN);
+    const name = braced ? braced[1] : plain?.[0];
+    if (braced && NAME.exec(name)?.[0] !== name) this.tokens.push({ unread: name });
+    // `$HOME` is the home folder, as `~` is; any other variable can hold anything.
+    this.append(name === "HOME" ? homedir() : UNKNOWN);
     this.at += braced ? braced[0].length : 1 + (plain?.[0].length ?? 1);
     return true;
   }
