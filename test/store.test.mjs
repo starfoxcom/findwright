@@ -140,18 +140,27 @@ test("a new rule in the config re-reads files that did not change", () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-test("an index a newer copy built is refused, and one an older copy built is rebuilt", () => {
+test("only another index format rebuilds an index, and a newer one is refused", () => {
   const root = repo();
   writeFileSync(join(root, "a.md"), "# A\n");
   const db = openIndex(root);
   refresh(db, root, normalConfig({}));
-  const stamp = (engine) => db.prepare("UPDATE settings SET value = ? WHERE key = 'extraction'")
-    .run(JSON.stringify({ engine, rules: [] }));
-  stamp("999.0.0");
-  assert.throws(() => refresh(db, root, normalConfig({})), /restart the session/);
-  assert.match(db.prepare("SELECT value FROM settings WHERE key = 'extraction'").get().value, /999\.0\.0/);
-  stamp("0.0.1");
-  assert.equal(refresh(db, root, normalConfig({})).reindexed, 1);
+  const stored = () => db.prepare("SELECT value FROM settings WHERE key = 'extraction'").get().value;
+  const { format } = JSON.parse(stored());
+  const stamp = (fields) => db.prepare("UPDATE settings SET value = ? WHERE key = 'extraction'")
+    .run(JSON.stringify({ rules: [], ...fields }));
+  stamp({ engine: "999.0.0", format: format + 1 });
+  assert.throws(() => refresh(db, root, normalConfig({})), /restart the session/, "a newer format is refused");
+  assert.match(stored(), /999\.0\.0/, "a refused index keeps its stamp");
+  const cases = [
+    ["another release at the same format keeps the index", { engine: "999.0.0", format }, 0],
+    ["an older format is rebuilt", { engine: "0.0.1", format: format - 1 }, 1],
+    ["a stamp from before formats is rebuilt", { engine: "2.9.2" }, 1],
+  ];
+  for (const [name, fields, reindexed] of cases) {
+    stamp(fields);
+    assert.equal(refresh(db, root, normalConfig({})).reindexed, reindexed, name);
+  }
   db.close();
   rmSync(root, { recursive: true, force: true });
 });

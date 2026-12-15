@@ -1,0 +1,3 @@
+### Changed
+
+- **Updating FindWright no longer rebuilds every project's index.** The index used to record the release that built it, so each new release, patches included, sent every file through indexing again on the first search after the update: 75 s on a project of 2,767 files. It now records an index format that changes only when indexing itself does, so a release that leaves indexing alone keeps every index as it is, and sessions still running an older release keep searching it. This release changes how the index is stamped, so each project rebuilds once more on its first search after updating ([#293](https://github.com/starfoxcom/findwright/issues/293)).
