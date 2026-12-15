@@ -353,8 +353,9 @@ export function readCommand(command) {
 }
 
 // Simple commands, each with its words, the operator before it, the files `<` reads into it, the
-// text it is given (`<<<` and here-documents) and the commands nested in it. A redirection's target
-// is dropped, since output written to a file is no file read. A target never crosses an operator.
+// text it is given (`<<<` and here-documents) and the commands nested in it. The text `<<<` gives
+// is kept with the quoted words, since a shell may run it. A redirection's target is dropped,
+// since output written to a file is no file read. A target never crosses an operator.
 export function simpleCommands(tokens) {
   const newCommand = (operator) => ({
     operator, words: [], quoted: [], inputs: [], documents: [], nested: [], unread: [],
@@ -377,7 +378,10 @@ export function simpleCommands(tokens) {
     else if ("unread" in token) command.unread.push(token.unread);
     else if (nextWord) {
       if (nextWord === "input") command.inputs.push(token.word);
-      if (nextWord === "text") command.readsText = true;
+      if (nextWord === "text") {
+        command.readsText = true;
+        command.quoted.push(token.word);
+      }
       nextWord = null;
     } else if (command.words.length || token.isQuoted || !RESERVED.includes(token.word)) {
       command.words.push(token.word);

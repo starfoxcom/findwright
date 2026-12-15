@@ -247,7 +247,7 @@ function runsWrappedSearch(words) {
 
 // The command text a shell runs with `-c`, or that `eval` runs; undefined for any other command.
 function shellString(words) {
-  const [name = "", ...rest] = unwrap(words);
+  const [name = "", ...rest] = unwrap(programOf(words));
   if (name === "eval") return rest.join(" ");
   const script = rest.findIndex((word) => /^-[a-z]*c$/.test(word));
   return isShell(name) && script >= 0 ? rest[script + 1] ?? "" : undefined;
@@ -478,13 +478,14 @@ function cdWords(words) {
   return CD_COMMANDS.includes(program[0]) ? program : null;
 }
 
-// The folders the next command may run in. A `cd` adds the folders it may move to, or the
-// fallback folders when they cannot be told, and never takes one away: Bash may skip it, run it in
-// a subshell or repeat it, which the hook does not follow.
-function nextFolders(command, folders, fallback) {
+// The folders the next command may run in; null once a `cd` moves where the reading cannot tell.
+// A `cd` adds the folders it may move to and never takes one away: Bash may skip it, run it in a
+// subshell or repeat it, which the hook does not follow.
+function nextFolders(command, folders) {
   const cd = cdWords(command.words);
   if (!cd) return folders;
-  return [...new Set([...folders, ...(cdTargets(cd, folders) ?? fallback)])];
+  const targets = cdTargets(cd, folders);
+  return targets && [...new Set([...folders, ...targets])];
 }
 
 // Programs that run a command line given to them as a word (`xargs sh -c '...'`, `find -exec`,
@@ -495,18 +496,21 @@ const folderPlaces = (folders) => folders.map((path) => ({ path, isNonCode: fals
 
 // The places each search in a read command may read, from the folders it starts in. A command
 // whose places cannot be told is judged by the fallback: the folders it may run in and those the
-// whole Bash command started in.
+// whole Bash command started in. Once a `cd` moves where the reading cannot tell, the folder is
+// lost, and every later search on the line is judged by the fallback.
 function placesOfTokens(tokens, startFolders, context) {
   const commands = simpleCommands(tokens);
   const lineStart = context.lineStart ?? startFolders;
   const places = [];
-  let folders = startFolders;
+  let [folders, isLost] = [startFolders, Boolean(context.isLost)];
   for (let index = 0; index < commands.length; index++) {
     const fallback = [...new Set([...folders, ...lineStart])];
-    const here = { ...context, lineStart, fallback };
+    const here = { ...context, lineStart, fallback, isLost };
     places.push(...nestedPlaces(commands, index, folders, here));
     places.push(...commandPlaces(commands, index, folders, here));
-    folders = nextFolders(commands[index], folders, fallback);
+    const next = nextFolders(commands[index], folders);
+    if (next) folders = next;
+    else isLost = true;
   }
   return places;
 }
@@ -573,19 +577,22 @@ function textPlaces(text, folders, context) {
 
 // The places one simple command's search reads. A search that reads only its input reads no file
 // of the project, unless `<` or a lone `cat` feeds it one. A quoted string that names a search,
-// given to a program that may run it, is judged by the folders it runs in.
+// given to a program that may run it or on a line where a shell reads its commands from its
+// input, is judged by the fallback, and so is every search once the folder is lost.
 function commandPlaces(commands, index, folders, context) {
   const command = commands[index];
   const script = shellString(command.words);
   if (script?.includes(UNKNOWN)) return context.isFirstAnswer ? folderPlaces(context.fallback) : [];
   if (script !== undefined) return textPlaces(script, folders, context);
-  const isRunner = COMMAND_RUNNERS.includes(unwrap(command.words)[0]);
-  const namesQuoted = isRunner && command.quoted.some(namesSearch);
+  const mayRunQuoted = context.hasShellInput || COMMAND_RUNNERS.includes(unwrap(command.words)[0]);
   const runs = context.isFirstAnswer ? runsSearch : runsWrappedSearch;
-  if (namesQuoted) return folderPlaces(context.fallback);
+  if (mayRunQuoted && command.quoted.some(namesSearch)) return folderPlaces(context.fallback);
   if (!runs(command.words)) return [];
   const searches = unwrap(command.words);
   const isFilter = readsInput(command) && isInputSearch(searches);
+  // A filter fed by another command's output reads no file, wherever it runs.
+  const readsFile = !isFilter || inputPlaces(commands, index, folders[0])?.length !== 0;
+  if (context.isLost && readsFile) return folderPlaces(context.fallback);
   return folders.flatMap((folder) => {
     const read = isFilter ? inputPlaces(commands, index, folder)
       : placesRead(command.words, folder);
