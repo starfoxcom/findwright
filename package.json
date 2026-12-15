@@ -18,7 +18,7 @@
     "node": "^22.16 || >=24"
   },
   "scripts": {
-    "test": "node --test \"test/*.test.mjs\""
+    "test": "node --enable-experimental-regexp-engine --test \"test/*.test.mjs\""
   },
   "license": "MIT",
   "private": true
