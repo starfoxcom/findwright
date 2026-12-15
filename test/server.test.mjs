@@ -106,6 +106,22 @@ function callTools(repo, calls) {
   return run.stdout.trim().split("\n").map((line) => JSON.parse(line).result);
 }
 
+// The linear engine refuses `ignoreCase`, so these searches run on the full engine under a deadline.
+test("a search the linear engine refuses answers from the server and the CLI, and the server stays up", () => {
+  const repo = fittedRepo({ rules: [] });
+  writeFileSync(join(repo, "notes.txt"), "a needle in the notes\n");
+  spawnSync("git", ["add", "notes.txt"], { cwd: repo });
+  const [ignoringCase, next] = callTools(repo,
+    [["search", { patterns: ["NEEDLE"], ignoreCase: true }], ["search", { patterns: ["needle"] }]]);
+  assert.match(ignoringCase?.content[0].text ?? "", /notes\.txt/, "the server's search that ignores case");
+  assert.match(next?.content[0].text ?? "", /notes\.txt/, "the server's next search");
+  const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
+  const run = spawnSync(process.execPath, [cli, "search", "NEEDLE", "-i"],
+    { cwd: repo, encoding: "utf8", timeout: 30_000, env });
+  assert.equal(run.status, 0, `the CLI's search that ignores case exits cleanly: ${run.stderr}`);
+  assert.match(run.stdout, /notes\.txt/, "the CLI's search that ignores case");
+});
+
 test("a call with a bad argument names it and never opens the index", () => {
   const cases = [
     ["an argument the tool does not take", "outline", { file: "a.js" },
