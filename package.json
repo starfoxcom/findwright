@@ -1,6 +1,6 @@
 {
   "name": "findwright",
-  "version": "2.9.1",
+  "version": "2.9.2",
   "description": "A code index and search tool that adapts to each project: regex search over every file, symbols from rules the agent writes for each project, served over MCP.",
   "type": "module",
   "bin": {
@@ -18,7 +18,7 @@
     "node": "^22.16 || >=24"
   },
   "scripts": {
-    "test": "node --test \"test/*.test.mjs\""
+    "test": "node --enable-experimental-regexp-engine --test \"test/*.test.mjs\""
   },
   "license": "MIT",
   "private": true
