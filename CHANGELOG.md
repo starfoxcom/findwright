@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.10.0] - 2026-12-15
+
+### Changed
+
+- **The hit rate counts a regex search as a miss only when the file opened next really held the searched text.** A complete regex answer that left that file out used to count as a miss unless the session had read the whole file right after, so a partial read or an edit of a file that never held the text read as a failed search. The score now checks the file itself as the index reads it, along with any text the session's edits took out of it, and leaves the lookup out when none of it matches. A file that holds the text the answer left out still counts as a miss. On one project, the same 97 lookups go from 89% to 98% ([#291](https://github.com/starfoxcom/findwright/issues/291)).
+
+### Fixed
+
+- **The hit rate no longer counts a search as a miss because Claude Code blanked its answer in a later copy of the request.** Newer Claude Code transcripts repeat earlier requests with old tool results replaced by `[Result not shown]`, and the score read that placeholder instead of the answer the session got. Hit rates recorded since those copies appeared, about 2026-12-09, read low: on one project the same 99 lookups go from 80% to 89% ([#289](https://github.com/starfoxcom/findwright/issues/289)).
+
 ## [2.9.2] - 2026-12-15
 
 ### Fixed
