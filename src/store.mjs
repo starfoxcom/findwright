@@ -95,10 +95,12 @@ export async function withTextIndexRepair(db, work) {
   }
 }
 
-// Checks the full-text index once per copy of FindWright and rebuilds it when damaged, as an
-// index written while FTS5 secure-delete was on may be. Another process writing leaves it for later.
+// Checks the full-text index once per index format and rebuilds it when damaged, as an index
+// written while FTS5 secure-delete was on may be: copies of every release at that format share the
+// check, as they share the index. Another process writing leaves it for later.
 function repairOnce(db) {
-  if (db.prepare("SELECT value FROM settings WHERE key = 'checked-with'").get()?.value === ENGINE) return;
+  const checked = `format ${INDEX_FORMAT}`;
+  if (db.prepare("SELECT value FROM settings WHERE key = 'checked-with'").get()?.value === checked) return;
   try {
     try {
       db.exec("INSERT INTO body(body) VALUES ('integrity-check')");
@@ -106,7 +108,7 @@ function repairOnce(db) {
       if (!isCorruptTextIndex(error)) throw error;
       rebuildTextIndex(db);
     }
-    db.prepare("INSERT OR REPLACE INTO settings VALUES ('checked-with', ?)").run(ENGINE);
+    db.prepare("INSERT OR REPLACE INTO settings VALUES ('checked-with', ?)").run(checked);
   } catch (error) {
     if (!/locked|busy/i.test(String(error.message))) throw error;
   }
@@ -387,8 +389,8 @@ function symbolsOf(text, path, config) {
   return fromRules(text, (config.rules ?? []).filter((rule) => matchesAny(path, rule.globs ?? ["**"])));
 }
 
-// This copy's version: the key of the once-per-copy full-text check, and stamped on the index beside
-// its format for copies that refuse an index a newer version wrote.
+// This copy's version, stamped on the index beside its format for copies that refuse an index a
+// newer version wrote.
 const ENGINE = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
 // What indexing stores for a file under given rules: its text, type and symbols. Raised by any

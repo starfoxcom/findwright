@@ -2,9 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   checkOwnFolder, globToRegExp, listFiles, normalConfig, openIndex, refresh, withTextIndexRepair,
 } from "../src/store.mjs";
@@ -163,6 +164,27 @@ test("only another index format rebuilds an index, and a newer one is refused", 
   }
   db.close();
   rmSync(root, { recursive: true, force: true });
+});
+
+test("a copy of another release at the same format leaves the index as it found it", () => {
+  const root = repo();
+  writeFileSync(join(root, "a.md"), "# A\n");
+  const db = openIndex(root);
+  refresh(db, root, normalConfig({}));
+  const other = mkdtempSync(join(tmpdir(), "findwright-copy-"));
+  cpSync(new URL("../src", import.meta.url), join(other, "src"), { recursive: true });
+  writeFileSync(join(other, "package.json"), JSON.stringify({ version: "999.0.0", type: "module" }));
+  const store = JSON.stringify(pathToFileURL(join(other, "src", "store.mjs")).href);
+  execFileSync(process.execPath, ["--enable-experimental-regexp-engine", "--input-type=module", "-e",
+    `const s = await import(${store}); const db = s.openIndex(${JSON.stringify(root)});`
+    + ` s.refresh(db, ${JSON.stringify(root)}, s.normalConfig({})); db.close();`]);
+  const changes = () => db.prepare("SELECT total_changes() AS n").get().n;
+  const before = changes();
+  assert.equal(refresh(db, root, normalConfig({})).reindexed, 0, "the other release's search rebuilt nothing");
+  assert.equal(changes(), before, "nothing is written back after the other release searched");
+  db.close();
+  rmSync(root, { recursive: true, force: true });
+  rmSync(other, { recursive: true, force: true });
 });
 
 // A repo of a few files indexed once, then its full-text index damaged the way SQLite's FTS5
