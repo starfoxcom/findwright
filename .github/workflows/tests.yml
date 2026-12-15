@@ -31,6 +31,10 @@ jobs:
         # The newest patch of every line package.json supports (22.16+, 24, and the current LTS),
         # so CI never runs on a release with known holes.
         node: ["22", "24", "lts/*"]
+        # A Node build where a V8 flag set at run time aborts the process on the next V8 context.
+        include:
+          - os: macos-latest
+            node: "26.13.1"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
