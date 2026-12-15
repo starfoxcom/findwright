@@ -5,7 +5,9 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
-import { programOf, readCommand, simpleCommands, UNKNOWN, WILDCARD } from "./shell-reading.mjs";
+import {
+  programOf, readCommand, simpleCommands, SPLIT, UNKNOWN, WILDCARD,
+} from "./shell-reading.mjs";
 
 const BYPASS_MARKER = "FINDWRIGHT_BYPASS:";
 const SHELL_TOOLS = ["Bash", "PowerShell"];
@@ -345,10 +347,11 @@ function matchingNames(folder, glob) {
 }
 
 // The places a word names: each path, and whether it is a file that holds no code; null when the
-// places cannot be told. A word whose known end has a non-code extension names such a file
-// wherever its unknown or wildcard parts put it (`"$LOGS/run-$n.log"`, `posts/*/post.md`). A glob
-// whose wildcards are `*` and `?` in its last part names the files it matches. Any other glob,
-// and a word whose last part alone holds an unknown value, names the folder before that part.
+// places cannot be told. A word whose only marks are quoted unknown values and whose known end
+// has a non-code extension names such a file wherever those values put it (`"$LOGS/run-$n.log"`).
+// A glob whose wildcards are `*` and `?` in its last part names the files it matches. An unquoted
+// value may split into other words, so it leaves the places unknown. Any other glob, and a word
+// whose last part alone holds an unknown value, names the folder before that part.
 function placesOfWord(folder, word) {
   const parts = word.split(/(?<=[\\/])/);
   const marked = parts.findIndex(hasMarker);
@@ -357,12 +360,16 @@ function placesOfWord(folder, word) {
     if (path) return [{ path, isNonCode: isNonCodeFile(path) }];
     return isNonCodeName(word) ? [{ path: folder, isNonCode: true }] : null;
   }
+  if (word.includes(SPLIT)) return null;
   const last = parts.at(-1);
   // A word that ends in a separator names folders, which are never files without code.
   const namesFiles = !/[\\/]$/.test(last);
   const tail = last.slice(Math.max(last.lastIndexOf(WILDCARD) + 2, last.lastIndexOf(UNKNOWN) + 1));
   const isGlob = marked === parts.length - 1 && !last.includes(UNKNOWN) && SIMPLE_GLOB.test(last);
-  if (namesFiles && !isGlob && isNonCodeName(`name${tail}`)) return [{ path: folder, isNonCode: true }];
+  // A glob or brace can expand to a folder whose name ends in that extension, which a search walks.
+  if (namesFiles && !word.includes(WILDCARD) && isNonCodeName(`name${tail}`)) {
+    return [{ path: folder, isNonCode: true }];
+  }
   if (parts.slice(0, -1).some((part) => part.includes(UNKNOWN)) || parts[0].startsWith(UNKNOWN)) {
     return null;
   }

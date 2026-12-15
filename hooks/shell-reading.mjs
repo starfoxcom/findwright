@@ -1,14 +1,15 @@
 // Reads a Bash command into simple commands the way Bash splits it, for the search hook. A part
 // whose value can change at run time (any variable, a command substitution, arithmetic, a tilde
-// form other than the home folder) reads as UNKNOWN,
-// and an unquoted glob or brace character as WILDCARD followed by that character, since either
-// can turn into other words or file names. The commands a substitution runs are read too, and
-// kept beside the command that holds it, so each can be judged on its own.
+// form other than the home folder) reads as UNKNOWN, followed by SPLIT when it stands outside
+// double quotes, and an unquoted glob or brace character as WILDCARD followed by that character,
+// since either can turn into other words or file names. The commands a substitution runs are read
+// too, and kept beside the command that holds it, so each can be judged on its own.
 import { homedir } from "node:os";
 
-// The reading refuses control characters in the command, so a command cannot spell either marker.
+// The reading refuses control characters in the command, so a command cannot spell any marker.
 export const UNKNOWN = "\0";
 export const WILDCARD = "\u0001";
+export const SPLIT = "\u0002";
 
 // Characters a reader can take for a word break or miss while Bash keeps them in a word: control
 // characters and Unicode spaces, other than space, tab and newline.
@@ -65,6 +66,12 @@ class Reader {
     this.word = (this.word ?? "") + text;
   }
 
+  // A value the text does not show; outside double quotes Bash also splits it into words and
+  // expands it as a glob.
+  appendUnknown(splits) {
+    this.append(splits ? UNKNOWN + SPLIT : UNKNOWN);
+  }
+
   endWord() {
     if (this.word !== null) {
       this.tokens.push({ word: this.word, isQuoted: this.isQuoted });
@@ -83,8 +90,8 @@ class Reader {
     const character = this.command[this.at];
     if (character === "'" || character === '"') return this.readQuote(character);
     if (character === "$") return this.readDollar(false);
-    if (character === "`") return this.readBackticks();
-    if (/^[<>]\(/.test(this.rest())) return this.readSubstitution(this.at + 2);
+    if (character === "`") return this.readBackticks(true);
+    if (/^[<>]\(/.test(this.rest())) return this.readSubstitution(this.at + 2, false);
     if (character === "#" && this.word === null) return this.skipComment();
     if (character === "\\") return this.readEscape();
     const operator = OPERATOR.exec(this.rest())?.[0];
@@ -244,7 +251,7 @@ class Reader {
       return true;
     }
     if (character === "$") return this.readDollar(true);
-    if (character === "`") return this.readBackticks();
+    if (character === "`") return this.readBackticks(false);
     this.append(character);
     this.at++;
     return true;
@@ -274,7 +281,7 @@ class Reader {
       return true;
     }
     if (rest.startsWith("$((")) return this.skipArithmetic();
-    if (rest.startsWith("$(")) return this.readSubstitution(this.at + 2);
+    if (rest.startsWith("$(")) return this.readSubstitution(this.at + 2, !isInQuotes);
     // Where a braced expansion ends depends on the quotes, expansions and braces inside it, which
     // the reading does not follow, so one that holds any is not read.
     const braced = /^\$\{([^}]*)\}/.exec(rest);
@@ -283,7 +290,8 @@ class Reader {
     const name = braced ? braced[1] : plain?.[0];
     if (braced && NAME.exec(name)?.[0] !== name) this.tokens.push({ unread: name });
     // `$HOME` is the home folder, as `~` is; any other variable can hold anything.
-    this.append(name === "HOME" ? homedir() : UNKNOWN);
+    if (name === "HOME") this.append(homedir());
+    else this.appendUnknown(!isInQuotes);
     this.at += braced ? braced[0].length : 1 + (plain?.[0].length ?? 1);
     return true;
   }
@@ -303,11 +311,11 @@ class Reader {
   }
 
   // `$(...)`, `<(...)` or `>(...)` starting at `start`: the commands it runs.
-  readSubstitution(start) {
+  readSubstitution(start, splits) {
     const inner = new Reader(this.command, { start, closesAt: true }).read();
     if (!inner) return null;
     this.tokens.push({ nested: inner.tokens });
-    this.append(UNKNOWN);
+    this.appendUnknown(splits);
     this.at = inner.end + 1;
     return true;
   }
@@ -321,12 +329,12 @@ class Reader {
     return end < this.command.length ? end : null;
   }
 
-  readBackticks() {
+  readBackticks(splits) {
     const end = this.closingAt("`");
     if (end === null) return null;
     const text = this.command.slice(this.at + 1, end).replace(/\\([`\\$])/g, "$1");
     this.tokens.push({ nested: readCommand(text) });
-    this.append(UNKNOWN);
+    this.appendUnknown(splits);
     this.at = end + 1;
     return true;
   }
