@@ -39,21 +39,28 @@ const RESERVED = ["if", "then", "else", "elif", "fi", "do", "done", "while", "un
   "time"];
 const DECLARATIONS = ["export", "local", "declare", "readonly", "typeset"];
 
+// What one reading learns about the whole line, nested commands included. A line is flat when it
+// holds no group, compound command or function, inside which Bash may skip, repeat, isolate or
+// delay a command, and no `eval`, `source` or `.`, which change the shell in ways the text does
+// not show. `touched` counts the commands that touch each name. `multiTouched` names the variables
+// a second reading of a line that is not flat keeps unknown wherever they are set.
+const newLine = (multiTouched = new Set()) => ({
+  isFlat: true, changesState: false, hidesValues: false, touched: new Map(), multiTouched,
+});
+const STATE_CHANGERS = ["eval", "source", "."];
+
 class Reader {
-  // `alwaysUnknown` names variables that stay unknown wherever the line sets them.
-  constructor(command, variables, start = 0, isNested = false, alwaysUnknown = new Set()) {
+  // `closesAt`: the reading ends at the `)` that closes a substitution. `isSubshell`: what the
+  // commands set stays in them.
+  constructor(command, variables, { start = 0, closesAt = false, isSubshell = false, line }) {
     this.command = command;
     this.variables = variables;
     this.at = start;
-    this.isNested = isNested;
-    this.alwaysUnknown = alwaysUnknown;
-    for (const name of alwaysUnknown) variables.set(name, null);
-    // Whether no group or compound command has started yet. From the first one on, Bash may skip,
-    // repeat, isolate or delay (a function body) what the line runs.
-    this.isFlat = true;
-    // Names touched from the first group or compound command on.
-    this.lateNames = new Set();
-    this.loopNames = [];
+    this.isNested = closesAt;
+    this.isSubshell = isSubshell || closesAt;
+    this.line = line;
+    // Each loop variable with whether its loop surely runs.
+    this.loops = [];
     this.tokens = [];
     this.word = null;
     this.isQuoted = false;
@@ -95,27 +102,44 @@ class Reader {
   }
 
   // A variable set where Bash may skip it or runs it in a subshell (beside `&&`, `||`, a pipe or
-  // `&`, or from the first group or compound command on) is unknown afterwards. A loop variable
-  // holds its loop's words in the body, and is unknown once a loop ends.
+  // `&`, inside a group, a compound command or a substitution) is unknown afterwards. A loop
+  // variable holds its loop's words from its `for` on, and is unknown after a loop that may not
+  // have run.
   endCommand(after) {
     const before = this.tokens.findLast((token) => token.operator)?.operator;
     const rest = withoutReserved(this.commandWords);
     const leading = this.commandWords.slice(0, this.commandWords.length - rest.length);
     const delta = compoundDelta(leading, rest[0]);
-    if (this.depth > 0 || this.compound > 0 || leading.length || delta) this.isFlat = false;
-    const isConditional = !this.isFlat || this.isNested || ISOLATING_BEFORE.includes(before)
-      || ISOLATING_AFTER.includes(after);
+    this.noteStructure(leading.length > 0 || delta !== 0, programOf(rest)[0]);
+    const isConditional = this.isSubshell || this.depth > 0 || this.compound > 0 || leading.length > 0
+      || ISOLATING_BEFORE.includes(before) || ISOLATING_AFTER.includes(after);
     for (const name of recordAssignments(rest, this.variables, isConditional)) {
-      if (!this.isFlat) this.lateNames.add(name);
-      if (this.alwaysUnknown.has(name)) this.variables.set(name, null);
+      this.line.touched.set(name, (this.line.touched.get(name) ?? 0) + 1);
+      if (this.line.multiTouched.has(name)) this.variables.set(name, null);
     }
-    if (leading.includes("done")) for (const name of this.loopNames) this.variables.set(name, null);
-    if ((rest[0] === "for" || rest[0] === "select") && NAME.test(rest[1] ?? "")) {
-      this.variables.set(rest[1], loopValue(rest.slice(3), rest[2] === "in"));
-      this.loopNames.push(rest[1]);
-    }
+    this.recordLoop(rest, leading, isConditional);
     this.compound = Math.max(0, this.compound + delta);
     this.commandWords = [];
+  }
+
+  noteStructure(isCompound, program) {
+    if (this.depth > 0 || this.compound > 0 || isCompound || program === "function") {
+      this.line.isFlat = false;
+    }
+    if (STATE_CHANGERS.includes(program)) {
+      this.line.isFlat = false;
+      this.line.changesState = true;
+    }
+  }
+
+  recordLoop(words, leading, isConditional) {
+    if (leading.includes("done")) {
+      for (const [name, surelyRuns] of this.loops) if (!surelyRuns) this.variables.set(name, null);
+    }
+    const name = ["for", "select"].includes(words[0]) && NAME.test(words[1] ?? "") ? words[1] : null;
+    if (!name || this.line.multiTouched.has(name)) return;
+    this.variables.set(name, loopValue(words.slice(3), words[2] === "in"));
+    this.loops.push([name, !isConditional]);
   }
 
   rest() {
@@ -326,7 +350,8 @@ class Reader {
     const plain = NAME.exec(rest.slice(1));
     const name = braced ? (NAME.exec(braced[1])?.[0] === braced[1] ? braced[1] : null) : plain?.[0];
     if (braced && !name) this.tokens.push({ unread: braced[1] });
-    this.append(name ? valueOf(name, this.variables, isInQuotes) : UNKNOWN);
+    const isKnown = name && !this.line.hidesValues;
+    this.append(isKnown ? valueOf(name, this.variables, isInQuotes) : UNKNOWN);
     this.at += braced ? braced[0].length : 1 + (plain?.[0].length ?? 1);
     return true;
   }
@@ -348,7 +373,8 @@ class Reader {
   // `$(...)`, `<(...)` or `>(...)` starting at `start`: its commands, read in a copy of the
   // variables, since they run in a subshell.
   readSubstitution(start) {
-    const inner = new Reader(this.command, new Map(this.variables), start, true).read();
+    const inner = new Reader(this.command, new Map(this.variables),
+      { start, closesAt: true, line: this.line }).read();
     if (!inner) return null;
     this.tokens.push({ nested: inner.tokens });
     this.append(UNKNOWN);
@@ -369,7 +395,8 @@ class Reader {
     const end = this.closingAt("`");
     if (end === null) return null;
     const text = this.command.slice(this.at + 1, end).replace(/\\([`\\$])/g, "$1");
-    this.tokens.push({ nested: readCommand(text, new Map(this.variables)) });
+    const inner = new Reader(text, new Map(this.variables), { isSubshell: true, line: this.line });
+    this.tokens.push({ nested: inner.read()?.tokens ?? null });
     this.append(UNKNOWN);
     this.at = end + 1;
     return true;
@@ -441,18 +468,35 @@ export function withoutReserved(words) {
   return words.slice(at);
 }
 
+// A simple command's words from its program on, past its settings and the `command` or `builtin`
+// (with their options) that run it as it is.
+export function programOf(words) {
+  let at = 0;
+  while (ASSIGNMENT.test(words[at] ?? "")) at++;
+  while (["command", "builtin"].includes(words[at])) {
+    at++;
+    while (words[at]?.startsWith("-")) at++;
+  }
+  return words.slice(at);
+}
+
 // The command's tokens: words, operators, redirections, here-documents and the commands nested in
-// it; null when it holds what cannot be read: an unclosed quote or substitution, a `)` that closes
-// nothing, a redirection the reading does not follow, or an unread character anywhere.
-// A variable touched inside or after a group or compound command may change before a loop body
-// runs again or a function body runs at all, so the line is read again with each such variable
-// unknown from its start.
+// it, and whether the line is flat; null when it holds what cannot be read: an unclosed quote or
+// substitution, a `)` that closes nothing, a redirection the reading does not follow, or an unread
+// character anywhere. A line that is not flat is read again with every variable it touches
+// unknown until it is set, any it touches more than once unknown everywhere, since a loop or a
+// function may run the other write first, and after `eval`, `source` or `.` every variable.
 export function readCommand(command, variables = new Map()) {
   if (UNREAD_CHARACTER.test(command)) return null;
-  const reader = new Reader(command, new Map(variables));
-  const read = reader.read();
-  if (!read || !reader.lateNames.size) return read?.tokens ?? null;
-  return new Reader(command, new Map(variables), 0, false, reader.lateNames).read()?.tokens ?? null;
+  const line = newLine();
+  const read = new Reader(command, new Map(variables), { line }).read();
+  if (!read || line.isFlat) return read && { tokens: read.tokens, isFlat: true };
+  const unknown = new Map(variables);
+  for (const name of line.touched.keys()) unknown.set(name, null);
+  const multiTouched = [...line.touched].filter(([, count]) => count > 1).map(([name]) => name);
+  const again = { ...newLine(new Set(multiTouched)), isFlat: false, hidesValues: line.changesState };
+  const reread = new Reader(command, unknown, { line: again }).read();
+  return reread && { tokens: reread.tokens, isFlat: false };
 }
 
 // Simple commands, each with its words, the operator before it, the files `<` reads into it, the
@@ -461,18 +505,14 @@ export function readCommand(command, variables = new Map()) {
 export function simpleCommands(tokens) {
   const newCommand = (operator) => ({
     operator, words: [], quoted: [], inputs: [], documents: [], nested: [], unread: [],
-    readsText: false, isStructured: false, leading: [],
+    readsText: false,
   });
   const commands = [newCommand(null)];
   let nextWord = null;
-  let depth = 0;
-  let compound = 0;
   for (const token of tokens) {
     const command = commands.at(-1);
     if (token.operator) {
-      depth = Math.max(0, depth + (token.operator === "(" ? 1 : token.operator === ")" ? -1 : 0));
-      compound = Math.max(0, compound + compoundDelta(command.leading, command.words[0]));
-      commands.push({ ...newCommand(token.operator), isStructured: depth > 0 || compound > 0 });
+      commands.push(newCommand(token.operator));
       nextWord = null;
     } else if ("redirect" in token) nextWord = token.redirect ? "drop" : null;
     else if (token.input) nextWord = "input";
@@ -486,10 +526,7 @@ export function simpleCommands(tokens) {
       if (nextWord === "input") command.inputs.push(token.word);
       if (nextWord === "text") command.readsText = true;
       nextWord = null;
-    } else if (!command.words.length && !token.isQuoted && RESERVED.includes(token.word)) {
-      command.leading.push(token.word);
-      if (compoundChange(token.word) > 0) command.isStructured = true;
-    } else {
+    } else if (command.words.length || token.isQuoted || !RESERVED.includes(token.word)) {
       command.words.push(token.word);
       if (token.isQuoted) command.quoted.push(token.word);
     }
