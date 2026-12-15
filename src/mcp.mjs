@@ -184,7 +184,7 @@ async function bringLevel({ db: index, root: repoRoot, watcher }) {
   const plan = watcher ? await watcher.changes() : { full: true };
   try {
     if (plan.full) refresh(index, repoRoot, config);
-    else watcher.remember(refreshPaths(index, repoRoot, plan.paths, config).unlisted);
+    else refreshPaths(index, repoRoot, plan.paths, config);
   } catch (error) {
     watcher?.reset();
     throw error;

@@ -7,9 +7,11 @@
 import { unlinkSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-// Linux's recursive watch walks every folder with inotify and runs into the system's watch limits,
-// so there every call keeps checking every file.
-const WATCHED_PLATFORMS = new Set(["win32", "darwin"]);
+// Windows reports every change in the tree, and an overflow as an event with no name. Elsewhere
+// every call keeps checking every file: Linux's recursive watch walks every folder with inotify
+// and runs into the system's watch limits, and on macOS Node drops FSEvents events it cannot
+// classify without saying so, so a missed change would go unseen.
+const WATCHED_PLATFORMS = new Set(["win32"]);
 // Past this many changed paths, checking every file costs less than checking each one.
 const MAX_CHANGED_PATHS = 256;
 // A full check at least this often, for the changes no event in the tree reports: a global
@@ -17,9 +19,6 @@ const MAX_CHANGED_PATHS = 256;
 const FULL_CHECK_EVERY_MS = 5 * 60 * 1000;
 // How long a cookie's event may take; one that never comes gives the watcher up for the session.
 const COOKIE_TIMEOUT_MS = 1000;
-// New files git does not list, remembered until the next full check, so a build writing into an
-// ignored folder does not send every call to git.
-const MAX_UNLISTED = 10_000;
 
 const FULL = Object.freeze({ full: true });
 
@@ -47,7 +46,6 @@ class TreeWatcher {
   #isBroken = false;
   #cookies = new Map();
   #cookieCount = 0;
-  #unlisted = new Set();
 
   constructor(root) {
     this.#root = root;
@@ -67,7 +65,6 @@ class TreeWatcher {
     if (this.#needsFull || Date.now() - this.#lastFull >= FULL_CHECK_EVERY_MS) {
       this.#needsFull = false;
       this.#lastFull = Date.now();
-      this.#unlisted.clear();
       return FULL;
     }
     return { full: false, paths };
@@ -76,14 +73,6 @@ class TreeWatcher {
   // A refresh that failed leaves the index's state unknown, so the next call checks everything.
   reset() {
     this.#needsFull = true;
-  }
-
-  // New files the refresh found git does not list: their next changes are left out.
-  remember(unlisted) {
-    for (const path of unlisted) {
-      if (this.#unlisted.size >= MAX_UNLISTED) return;
-      this.#unlisted.add(path);
-    }
   }
 
   close() {
@@ -117,7 +106,7 @@ class TreeWatcher {
     }
     const file = path.slice(path.lastIndexOf("/") + 1);
     if (file === ".gitignore" || file === ".gitattributes") this.#needsFull = true;
-    if (this.#needsFull || this.#unlisted.has(path)) return;
+    if (this.#needsFull) return;
     this.#paths.set(path, type === "rename" || this.#paths.get(path) === true);
     if (this.#paths.size > MAX_CHANGED_PATHS) {
       this.#needsFull = true;

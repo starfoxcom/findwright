@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { openIndex, refresh, refreshPaths } from "../src/store.mjs";
 import { watchTree } from "../src/watch.mjs";
 
-const isWatched = process.platform === "win32" || process.platform === "darwin";
+const isWatched = process.platform === "win32";
 
 // A repo with tracked files in a folder tree, an untracked .gitignore and nothing ignored yet.
 function repo() {
@@ -28,31 +28,34 @@ function repo() {
 test("a refresh of the changed paths leaves the index as a full refresh would", async (t) => {
   const outside = mkdtempSync(join(tmpdir(), "findwright-outside-"));
   const cases = [
-    ["an edited file", (root) => writeFileSync(join(root, "a.js"), "const alpha = 10;\n"), { "a.js": false }, []],
-    ["a new file", (root) => writeFileSync(join(root, "new.js"), "x\n"), { "new.js": true }, []],
-    ["a new ignored file", (root) => writeFileSync(join(root, "x.log"), "x\n"), { "x.log": true }, ["x.log"]],
-    ["a deleted file", (root) => rmSync(join(root, "dir", "b.js")), { "dir/b.js": true }, []],
-    ["a deleted folder", (root) => rmSync(join(root, "dir"), { recursive: true }), { dir: true }, []],
-    ["a folder moved in", (root) => {
+    ["an edited file", (root) => writeFileSync(join(root, "a.js"), "const alpha = 10;\n"), { "a.js": false }],
+    ["an edit reported in another case", (root) => writeFileSync(join(root, "a.js"), "const alpha = 10;\n"),
+      { "A.js": false }],
+    ["a new file", (root) => writeFileSync(join(root, "new.js"), "x\n"), { "new.js": true }],
+    ["a new ignored file", (root) => writeFileSync(join(root, "x.log"), "x\n"), { "x.log": true }],
+    ["a new secret file", (root) => writeFileSync(join(root, ".env"), "TOKEN=x\n"), { ".env": true }],
+    ["a deleted file", (root) => rmSync(join(root, "dir", "b.js")), { "dir/b.js": true }],
+    ["a deleted folder", (root) => rmSync(join(root, "dir"), { recursive: true }), { dir: true }],
+    ["a folder moved in with its own generated mark", (root) => {
       const folder = mkdtempSync(join(outside, "moved-"));
       writeFileSync(join(folder, "d.js"), "const delta = 4;\n");
+      writeFileSync(join(folder, ".gitattributes"), "d.js linguist-generated\n");
       renameSync(folder, join(root, "moved"));
-    }, { moved: true }, []],
-    ["a renamed folder", (root) => renameSync(join(root, "dir"), join(root, "dir2")), { dir: true, dir2: true }, []],
+    }, { moved: true }],
+    ["a renamed folder", (root) => renameSync(join(root, "dir"), join(root, "dir2")), { dir: true, dir2: true }],
     ["a new file in an ignored folder", (root) => {
       mkdirSync(join(root, "build"));
       writeFileSync(join(root, "build", "out.js"), "x\n");
-    }, { build: true, "build/out.js": true }, ["build/out.js"]],
+    }, { build: true, "build/out.js": true }],
   ];
-  for (const [name, change, paths, unlisted] of cases) {
+  for (const [name, change, paths] of cases) {
     await t.test(name, () => {
       const root = repo();
       const db = openIndex(root);
       try {
         refresh(db, root);
         change(root);
-        const result = refreshPaths(db, root, new Map(Object.entries(paths)));
-        assert.deepEqual(result.unlisted, unlisted, "the files git does not list");
+        refreshPaths(db, root, new Map(Object.entries(paths)));
         const after = refresh(db, root);
         assert.deepEqual([after.changed, after.removed], [0, 0], "a full refresh finds nothing left to do");
       } finally {
