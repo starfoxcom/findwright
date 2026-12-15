@@ -375,6 +375,17 @@ function orElse(read, fallback) {
   }
 }
 
+/**
+ * The scored searches of a session and of the helper sessions it started, the session's own first.
+ * Each helper is scored on its own transcript, so a file it opens answers only its own searches.
+ * A helper transcript that cannot be read drops out, as it does from the saving.
+ */
+export function sessionSearches(transcript, root) {
+  const helpers = orElse(() => helperTranscripts(transcript), [])
+    .flatMap((file) => orElse(() => scoredSearches(file, root, { helper: true }), []));
+  return [...scoredSearches(transcript, root), ...helpers];
+}
+
 // The search groups of the helper sessions a session started, all added together.
 function helperGroups(transcript, root) {
   return mergeGroups(...orElse(() => helperTranscripts(transcript), []).map((file) => orElse(() =>
@@ -426,8 +437,7 @@ export function recordSession(root, { goal = DEFAULT_GOAL, transcript = newestTr
     return { error: error.message };
   }
   const session = transcript.replace(/^.*[\\/]/, "").replace(/\.jsonl$/, "");
-  const searches = scoredSearches(transcript, root);
-  const score = tally(searches);
+  const score = tally(sessionSearches(transcript, root));
   const past = history(root).filter((h) => h.session !== session);
   const now = new Date().toISOString();
   const entry = { session, date: now.slice(0, 10), at: now, ...score };
@@ -441,7 +451,7 @@ export function recordSession(root, { goal = DEFAULT_GOAL, transcript = newestTr
     scored: score.scored,
     goal,
     assess: fellShort(sinceFit(root, [...past, ...(score.scored ? [entry] : [])]), goal),
-    saved: savingOf(root, transcript, searches),
+    saved: savingOf(root, transcript, scoredSearches(transcript, root)),
   };
 }
 
