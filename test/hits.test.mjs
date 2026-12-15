@@ -84,6 +84,24 @@ test("a file opened outside the repo is skipped and the next one inside is score
   rmSync(root, { recursive: true, force: true });
 });
 
+test("a later copy of the request that blanks a result leaves the answer the session got", () => {
+  const root = repoFittedAt(new Date());
+  const transcript = join(root, "session.jsonl");
+  const requestCopy = JSON.stringify({
+    type: "api-request-blob",
+    message: { role: "user", content: [{ type: "tool_result", tool_use_id: "1", content: "[Result not shown]" }] },
+  });
+  writeFileSync(transcript, [
+    toolUse("1", "mcp__findwright__find", { query: "hit scoring" }),
+    toolResult("1", "src/hits.mjs\n"),
+    requestCopy,
+    toolUse("2", "Read", { file_path: join(root, "src", "hits.mjs") }),
+  ].join("\n"));
+  const scored = scoredSearches(transcript, root).map(({ hit, wanted }) => ({ hit, wanted }));
+  assert.deepEqual(scored, [{ hit: true, wanted: "src/hits.mjs" }]);
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("a file in a catalogued repo is scored by the searches that ran there", () => {
   const root = repoFittedAt(new Date());
   const other = mkdtempSync(join(tmpdir(), "findwright-other-"));

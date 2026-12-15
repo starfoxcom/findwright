@@ -50,7 +50,8 @@ export function newestTranscript(root) {
 // whether it is an error,
 // the time it was made (whole epoch milliseconds, or null when the row has no readable timestamp)
 // and the id of the model response that made it. A helper's transcript holds only side-chain rows,
-// so `helper` keeps them.
+// so `helper` keeps them. Calls come only from assistant rows and results only from user rows:
+// other rows, such as a later copy of a request, can repeat a result blanked to a placeholder.
 function calls(transcript, { helper = false } = {}) {
   const seq = [];
   const results = new Map();
@@ -70,7 +71,7 @@ function calls(transcript, { helper = false } = {}) {
           at: Number.isSafeInteger(at) ? at : null, response: row.message.id ?? null,
         });
       }
-      if (part?.type === "tool_result") {
+      if (part?.type === "tool_result" && row.type === "user") {
         const c = part.content;
         results.set(part.tool_use_id, Array.isArray(c) ? c.map((x) => x.text ?? "").join("\n") : String(c ?? ""));
         if (part.is_error) failed.add(part.tool_use_id);
