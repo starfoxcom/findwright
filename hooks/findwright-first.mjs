@@ -2,9 +2,10 @@
 // folder sits inside a project that has an index. Advisory, not a security
 // boundary. Any failure lets the call through, since a broken hook must not
 // block every search in every project.
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { programOf, readCommand, simpleCommands, UNKNOWN, WILDCARD } from "./shell-reading.mjs";
 
 const BYPASS_MARKER = "FINDWRIGHT_BYPASS:";
 const SHELL_TOOLS = ["Bash", "PowerShell"];
@@ -13,132 +14,11 @@ const SHELL_TOOLS = ["Bash", "PowerShell"];
 const COMMAND_SPLITTERS = ["|", "&&", "||", ";", "\n", "$(", "`", "xargs ", "-exec "];
 // A quoted command string another shell runs (`bash -c "..."`) can also start one after a lone `&`.
 const STRING_SPLITTERS = /\|\||&&|\||&|;|\n|\$\(|`|xargs |-exec /;
-// Shell operators between simple commands, and an output redirection (`>`, `>>`, `>|`, `&>`,
-// `&>>`, `2>&1`).
-const OPERATOR = /^(\|\||&&|\|&|\||;|\n|&(?!>))/;
-const OUTPUT_REDIRECT = /^&?>[>|]?(&[\d-]*)?/;
-// `>&` copies a descriptor only before a number or `-` that ends the word. Before any other word
-// Bash sends both outputs to a file of that name, so the reading takes only the copy.
-const DUPLICATE = /^>&(\d+-?|-)(?![^ \t\n;&|])/;
 // `|&` pipes the error output too.
 const PIPES = ["|", "|&"];
 const SEARCH_TOOLS = ["grep", "rg", "ag", "ack", "ripgrep", "findstr"];
 const SEARCH_PHRASES = ["git grep"];
-// The unquoted characters the Bash reading accounts for. Any other one (`<`, `#`, `$`, `!`, a glob
-// or a bracket) can redirect input, end the command early or expand to file names.
-const PLAIN = /^[\w\-./=:,+@%]/;
-// Stands in for a `$NAME` or `${NAME}` inside double quotes, whose value the hook cannot see.
-// The reading refuses control characters, so a command cannot spell it itself.
-const EXPANSION = "\0";
-// Only Bash commands are read word by word. How PowerShell passes words to a program depends on
-// its version and its argument-passing mode, which the command text does not show, so every
-// PowerShell command that names a search stays a search.
-const READ_TOOLS = ["Bash"];
-// The options git status and git log may take and still print no file's text or diff.
-const STATUS_OPTIONS = new RegExp("^(-(?=.)[sbz]*(u(no|normal|all)?)?|--(short|branch|porcelain(=v[12])?"
-  + "|untracked-files(=(no|normal|all))?|ignored(=\\w+)?|(no-)?ahead-behind|show-stash|no-renames))$");
-const LOG_OPTIONS = new RegExp("^(-\\d+|-n\\d*|-s|-[iE]+|--(oneline|graph|all|branches|tags|first-parent"
-  + "|(no-)?merges|reverse|abbrev-commit|follow|no-patch|name-only|name-status|stat|shortstat|numstat"
-  + "|all-match|invert-grep|regexp-ignore-case|extended-regexp|(no-)?decorate(=\\w+)?)"
-  + "|--(max-count|skip|format|pretty|date|grep|author|committer|since|until|after|before)=.*)$");
-// Each entry takes the words after a command's name and says whether that use never prints a
-// file's text.
-const always = () => true;
-const subcommands = (table) => ([subcommand = "", ...rest]) => {
-  const use = subcommand.toLowerCase();
-  return Object.hasOwn(table, use) && table[use](rest);
-};
-const actions = (list) => ([action = ""]) => list.includes(action);
-const optionsMatch = (pattern) => (rest) => {
-  const end = rest.includes("--") ? rest.indexOf("--") : rest.length;
-  return rest.slice(0, end).every((word) => !word.startsWith("-") || pattern.test(word));
-};
-// A program file run as the first word after an interpreter's name, with nothing before it, so no
-// inline code, no preloaded module and no program read from the pipe. What the program prints is
-// its own output. A path that starts with a quoted variable and a slash (`"$SCRIPTS/x.py"`) still
-// names one file, since quoting keeps the value one word; the hook guards habits, not intent, so
-// it does not weigh a variable set on purpose to an option.
-const SCRIPT_START = new RegExp(`^([\\w./\\\\]|${EXPANSION}[/\\\\])`);
-const runsFile = (extension) => ([script = ""]) => extension.test(script) && SCRIPT_START.test(script);
-const PYTHON_FILE = runsFile(/\.py$/i);
-// A package script named plainly after `run`, with no option word before a `--`: npm reads such
-// words as its own settings (`--node-options` preloads a module), and only what follows `--`
-// reaches the script.
-const NO_OPTIONS = optionsMatch(/(?!)/);
-const runsPackageScript = ([name = "", ...rest]) => /^\w[\w:.-]*$/.test(name) && NO_OPTIONS(rest);
-// The options git commit may take and still print only its summary and its hooks' output, never
-// a diff (`-v`, `--dry-run`, `-p`) or a message read from a file (`-F`).
-const COMMIT_OPTIONS = new RegExp("^(-(?=.)[aqsnS]*m?|--(all|quiet|signoff|amend|no-edit|no-verify"
-  + "|allow-empty|allow-empty-message|no-gpg-sign|gpg-sign|(message|author|date|gpg-sign)=.*))$");
-const GIT_SUBCOMMANDS = subcommands({
-  status: optionsMatch(STATUS_OPTIONS), log: optionsMatch(LOG_OPTIONS),
-  commit: optionsMatch(COMMIT_OPTIONS),
-  ...Object.fromEntries("ls-files branch remote tag worktree push fetch pull".split(" ")
-    .map((name) => [name, always])),
-});
-// git's own options that may come before a listed subcommand: `-C <folder>`, `--no-pager` and
-// `-P`. Any other one, `-c` above all, which can define an alias on the spot, leaves the use
-// unknown.
-function gitUse(rest) {
-  let at = 0;
-  while (rest[at]?.startsWith("-")) {
-    if (rest[at] === "-C") at += 2;
-    else if (rest[at] === "--no-pager" || rest[at] === "-P") at += 1;
-    else return false;
-  }
-  return GIT_SUBCOMMANDS(rest.slice(at));
-}
-const NODE_FILE = runsFile(/\.[cm]?js$/i);
-const INTERPRETED_FILES = {
-  node: NODE_FILE, python: PYTHON_FILE, python3: PYTHON_FILE, py: PYTHON_FILE,
-};
-const NODE_TEST_RUN = subcommands({ "--test": optionsMatch(/^--test(-[a-z-]+)?(=.*)?$/) });
-// The options each test runner and package listing may take and still only run the tests or list
-// packages. Any other one may preload code (npm `--node-options`, pytest `-p`), read a config
-// that does (cargo `--config`), or run another program (go test `-exec`).
-const NPM_LIST_OPTIONS = /^(-[aglp]|--(all|global|long|parseable|json|depth=\d+|omit=[\w-]+))$/;
-const PYTEST_OPTIONS = new RegExp("^(-[qvxsn]+|-r\\w*|-[km]|--(quiet|verbose|exitfirst|lf|last-failed"
-  + "|ff|failed-first|co|collect-only|no-header|tb=\\w+|maxfail=\\d+|durations=\\d+))$");
-const CARGO_TEST_OPTIONS = new RegExp("^(-[qvpF]|--(release|lib|bins|tests|doc|workspace|all-features"
-  + "|no-default-features|quiet|verbose|no-fail-fast|offline|locked|frozen|package|test|features)"
-  + "(=[\\w,:.-]+)?)$");
-const GO_TEST_OPTIONS = new RegExp("^--?(v|race|short|cover|failfast|json|benchmem|count|run|skip"
-  + "|timeout|bench|parallel|p|cpu|tags)(=.*)?$");
-const DOTNET_TEST_OPTIONS = new RegExp("^(-[cfvl]|--(no-build|no-restore|nologo|blame|filter"
-  + "|configuration|framework|verbosity|logger)(=.*)?)$");
-// Commands whose output is never a file's text, so a search piped after them filters that output:
-// listings, test runs, a program file run by its interpreter, a package script, and the git, gh
-// and claude uses that print no file's text. A test run or a script can print lines of code in
-// its own messages; that is the program's output, not a file the session reads through it. Any
-// other command, use or option may print a file (cat, sed, find -exec, node -e, git show,
-// git log -p, gh pr diff), so a search after it stays a search.
-const OUTPUT_SOURCES = {
-  ls: always, dir: always, echo: always, ps: always, pytest: optionsMatch(PYTEST_OPTIONS),
-  ...INTERPRETED_FILES, node: (rest) => NODE_FILE(rest) || NODE_TEST_RUN(rest),
-  npm: subcommands({
-    run: runsPackageScript, test: NO_OPTIONS, ls: optionsMatch(NPM_LIST_OPTIONS),
-    outdated: optionsMatch(NPM_LIST_OPTIONS),
-  }),
-  pnpm: subcommands({ run: runsPackageScript }),
-  cargo: subcommands({ test: optionsMatch(CARGO_TEST_OPTIONS) }),
-  go: subcommands({ test: optionsMatch(GO_TEST_OPTIONS) }),
-  dotnet: subcommands({ test: optionsMatch(DOTNET_TEST_OPTIONS) }),
-  git: gitUse,
-  gh: subcommands({
-    run: actions(["list", "view"]), pr: actions(["list", "view", "checks", "status"]),
-    issue: actions(["list", "view", "status"]), release: actions(["list", "view"]),
-    workflow: actions(["list"]),
-  }),
-  claude: subcommands({
-    plugin: ([action = "", ...rest]) => action === "list"
-      || (action === "test" && NO_OPTIONS(rest)),
-    mcp: actions(["list", "get"]),
-  }),
-};
-// Stages that reshape the output fed to them, taking options only, so any other word is a file
-// they read. Scripted tools (sed, awk) can read files and are left out.
-const RESHAPERS = ["sort", "uniq", "head", "tail", "cut", "wc"];
-// The options a stage after the pipe may take and still read only its input, per tool:
+// The options a search may take and still read only its input, per tool:
 // - flags: single letters that take no value.
 // - values: letters whose value every version of the tool requires, so a value not glued to
 //   the letter is the next word.
@@ -150,8 +30,8 @@ const RESHAPERS = ["sort", "uniq", "head", "tail", "cut", "wc"];
 // - longGlued: long options whose value is optional, taken only as `--name=value`.
 // - isCountFlag: a bare count (`-20`) is a line count.
 // Long options are matched whole, since GNU tools also take any unambiguous prefix. Any other
-// option may name a file, walk folders or give the pattern (grep -r, -e and -f, ack -x, sort
-// --files0-from), so the command stays a search.
+// option may name a file, walk folders or give the pattern (grep -r, -e and -f, ack -x), so the
+// search is judged by the places it reads.
 const names = (list = "") => list.split(" ").filter(Boolean);
 const stageOptions = ({
   flags = "", values = "", counts = "", isCountFlag = false, long, longValues, longGlued,
@@ -168,8 +48,6 @@ const RG = stageOptions({
     + " multiline trim",
   longValues: "max-count after-context before-context context encoding colors", longGlued: "color",
 });
-const LINES = { values: "nc", isCountFlag: true, long: "quiet silent verbose zero-terminated",
-  longValues: "lines bytes" };
 const STAGE_OPTIONS = {
   grep: stageOptions({
     flags: "ivcnowxEFGPqshHlLzab", values: "mAB", counts: "C", isCountFlag: true, long: GREP_LONG,
@@ -189,25 +67,6 @@ const STAGE_OPTIONS = {
       + " only-matching literal case-sensitive smart-case color nocolor",
     longValues: "max-count", longGlued: "after before context",
   }),
-  sort: stageOptions({
-    flags: "bdfghiMnRrsuVz", values: "kt",
-    long: "ignore-leading-blanks dictionary-order ignore-case general-numeric-sort"
-      + " human-numeric-sort ignore-nonprinting month-sort numeric-sort random-sort reverse stable"
-      + " unique version-sort zero-terminated",
-    longValues: "key field-separator",
-  }),
-  uniq: stageOptions({
-    flags: "cdDiuz", values: "fsw",
-    long: "count repeated all-repeated ignore-case unique zero-terminated",
-    longValues: "skip-fields skip-chars check-chars",
-  }),
-  head: stageOptions({ ...LINES, flags: "qvz" }),
-  tail: stageOptions({ ...LINES, flags: "qvzf" }),
-  cut: stageOptions({
-    flags: "sz", values: "bcdf", long: "complement only-delimited zero-terminated",
-    longValues: "bytes characters delimiter fields output-delimiter",
-  }),
-  wc: stageOptions({ flags: "clmwL", long: "bytes chars lines words max-line-length" }),
 };
 const BLOCK_EXIT_CODE = 2;
 
@@ -273,116 +132,6 @@ function startsWithSearchTool(token) {
     (phrase) => token === phrase || token.startsWith(`${phrase} `),
   );
   return isTool || isPhrase;
-}
-
-const NAME_EXPANSION = /\$(\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)/g;
-// `$HOME` or `${HOME}`, which every shell expands to the home folder wherever it stands in a word,
-// so the reading takes it as that folder, the way it takes a leading `~`.
-const HOME_VARIABLE = /^\$(?:HOME(?!\w)|\{HOME\})/;
-const HOME_VARIABLE_ANYWHERE = /\$(?:HOME(?!\w)|\{HOME\})/g;
-// A `$` that starts any other expansion: a positional or special parameter (`"$@"` yields several
-// words), `${...}` with an operator, `$(...)`, `$[...]` arithmetic, or one of zsh's (`"$=name"`
-// splits into words). A `$` before any other character, such as a regex's end anchor
-// (`"feature$|main"`, `"^remote: *$"`), stays literal in every shell.
-const OTHER_EXPANSION = /\$(?=[\w{([@*#?$!\-=~^+])/;
-
-// The quoted text starting at `at` as the shell reads it, with where it ends; undefined when no
-// quote starts there, null when it never closes, holds an expansion other than a plain variable
-// inside double quotes, or a backtick, which can run a command or yield several words, or joins
-// two lines with a backslash, which Bash removes. `$HOME` and `${HOME}` become the home folder;
-// each other plain variable is one EXPANSION in the text: quoting keeps its value one word, but
-// that word is unknown.
-function readQuoted(command, at) {
-  const quote = command[at];
-  if (quote !== "'" && quote !== '"') return undefined;
-  const escapes = quote === '"';
-  let end = at + 1;
-  while (end < command.length && command[end] !== quote) end += escapes && command[end] === "\\" ? 2 : 1;
-  if (end >= command.length) return null;
-  const text = command.slice(at + 1, end);
-  if (quote === "'") return { text, end };
-  const named = text.replace(HOME_VARIABLE_ANYWHERE, () => homedir()).replace(NAME_EXPANSION, EXPANSION);
-  if (/`|\\\n/.test(named) || OTHER_EXPANSION.test(named)) return null;
-  return { text: named.replace(/\\(["\\])/g, "$1"), end };
-}
-
-// Characters a reader can take for a word break or miss while Bash keeps them in a word: control
-// characters and Unicode spaces, other than space, tab and newline.
-const UNREAD_CHARACTER = /(?![ \t\n])[\p{Cc}\p{Cf}\p{Z}]/u;
-
-// The command's words, operators and output redirections, read the way Bash reads quotes; null
-// when it holds what cannot be read word by word: an unclosed quote, an expansion other than a
-// plain variable in double quotes, a backslash before a line break, an unread character
-// anywhere, or any unquoted character the reading does not account for. A word spelled with a
-// quote or a backslash says so, since a quoted string can be a command another shell runs. A
-// lone `~` that starts a word, or one before a slash, is the home folder, as Bash expands it, and
-// so is an unquoted `$HOME` or `${HOME}` anywhere in a word.
-function tokenize(command) {
-  if (UNREAD_CHARACTER.test(command)) return null;
-  const tokens = [];
-  let word = null;
-  let isQuoted = false;
-  const endWord = () => {
-    if (word !== null) tokens.push({ word, isQuoted });
-    word = null;
-    isQuoted = false;
-  };
-  for (let at = 0; at < command.length; at++) {
-    const rest = command.slice(at);
-    const quoted = readQuoted(command, at);
-    if (quoted === null) return null;
-    const operator = OPERATOR.exec(rest)?.[0];
-    const redirect = quoted ? undefined : OUTPUT_REDIRECT.exec(rest)?.[0];
-    if (quoted) {
-      word = (word ?? "") + quoted.text;
-      isQuoted = true;
-      at = quoted.end;
-    } else if (operator || redirect) {
-      // An unquoted digit glued to `>` names a file descriptor. Any other word stays one: Bash
-      // passes `"2">out`, `2&>out` and a number too large for a descriptor as an argument, and a
-      // longer descriptor only counts a word too many.
-      if (redirect?.includes(">&") && !DUPLICATE.test(rest)) return null;
-      if (redirect?.startsWith(">") && !isQuoted && /^\d$/.test(word ?? "")) word = null;
-      endWord();
-      tokens.push(operator ? { operator } : { redirect: !redirect.includes(">&") });
-      at += (operator ?? redirect).length - 1;
-    } else if (rest[0] === " " || rest[0] === "\t") {
-      endWord();
-    } else if (rest[0] === "\\") {
-      if (rest.length < 2 || rest[1] === "\n") return null;
-      word = (word ?? "") + rest[1];
-      isQuoted = true;
-      at++;
-    } else if (PLAIN.test(rest)) {
-      word = (word ?? "") + rest[0];
-    } else if (word === null && /^~(?=$|[/ \t\n;&|])/.test(rest)) {
-      word = homedir();
-    } else if (HOME_VARIABLE.test(rest)) {
-      word = (word ?? "") + homedir();
-      at += HOME_VARIABLE.exec(rest)[0].length - 1;
-    } else {
-      return null;
-    }
-  }
-  endWord();
-  return tokens;
-}
-
-// Simple commands, each with its words and the operator before it; a redirection's target
-// is dropped, since output written to a file is no file read. A target never crosses an
-// operator.
-function simpleCommands(tokens) {
-  const commands = [{ operator: null, words: [] }];
-  let dropsNextWord = false;
-  for (const token of tokens) {
-    if (token.operator) {
-      commands.push({ operator: token.operator, words: [] });
-      dropsNextWord = false;
-    } else if ("redirect" in token) dropsNextWord = token.redirect;
-    else if (dropsNextWord) dropsNextWord = false;
-    else commands.at(-1).words.push(token.word);
-  }
-  return commands;
 }
 
 function splitOn(parts, splitter) {
@@ -452,44 +201,14 @@ function readStage([tool = "", ...args]) {
   return { name, operands };
 }
 
-// A search reads only its input when its one operand is the pattern.
+// A search reads only its input when its one operand is the pattern, and that pattern is a word
+// the reading knows: an unknown value or a glob could turn into options or file names.
 function isInputSearch(words) {
   const read = readStage(words);
-  return read !== null && SEARCH_TOOLS.includes(read.name) && read.operands.length === 1;
+  return read !== null && read.operands.length === 1 && !hasMarker(read.operands[0]);
 }
 
-function isReshaper(words) {
-  const read = readStage(words);
-  if (read && RESHAPERS.includes(read.name)) return read.operands.length === 0;
-  return isInputSearch(words);
-}
-
-// A source passes when OUTPUT_SOURCES lists its command and says that use never prints a file, or
-// when the program is asked only for its version or its help.
-function isOutputSource([command = "", ...rest]) {
-  if (rest.length === 1 && (rest[0] === "--version" || rest[0] === "--help")) return true;
-  const name = command.toLowerCase();
-  return Object.hasOwn(OUTPUT_SOURCES, name) && OUTPUT_SOURCES[name](rest);
-}
-
-// Whether a word holding a variable's unknown value stands where the reading can still answer:
-// only as the program file an interpreter runs, which runsFile checks.
-function isReadableExpansion(words, at) {
-  const name = words[0]?.toLowerCase();
-  return at === 1 && Object.hasOwn(INTERPRETED_FILES, name) && INTERPRETED_FILES[name](words.slice(1));
-}
-
-// A search filters output, not code, when its `|` or `|&` pipeline starts with a command that never
-// prints a file's text, every stage between only reshapes that output, and the search reads only
-// its input. git grep ignores its input.
-function isOutputFilter(commands, index) {
-  const stages = [];
-  for (let at = index; PIPES.includes(commands[at].operator); at--) stages.unshift(commands[at - 1].words);
-  const search = commands[index].words;
-  if (stages.length === 0 || !isInputSearch(search)) return false;
-  const [source, ...between] = stages;
-  return isOutputSource(source) && between.every(isReshaper);
-}
+const hasMarker = (word) => word.includes(UNKNOWN) || word.includes(WILDCARD);
 
 // Commands that run the command after their own words, each with its options that take the next
 // word as their value. Leading `NAME=value` words are settings, and timeout's first other word is
@@ -497,9 +216,12 @@ function isOutputFilter(commands, index) {
 const WRAPPERS = {
   sudo: ["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "-r", "-t"], nice: ["-n"],
   timeout: ["-s", "-k"], env: ["-u", "-C", "-S"], nohup: [], time: ["-f", "-o"], stdbuf: [],
-  exec: ["-a"],
+  exec: ["-a"], wsl: ["-d", "-u", "--distribution", "--user", "--cd"],
+  "wsl.exe": ["-d", "-u", "--distribution", "--user", "--cd"],
 };
 const SHELLS = ["sh", "bash", "zsh", "dash", "ksh"];
+// A shell, however its program is spelled: `bash`, `/bin/bash`, `bash.exe`.
+const isShell = (name) => SHELLS.includes(name.split(/[\\/]/).at(-1).replace(/\.exe$/i, ""));
 
 // The command a simple command runs once its settings and wrappers are taken off.
 function unwrap(words) {
@@ -517,37 +239,24 @@ function unwrap(words) {
   return words.slice(at);
 }
 
-// A search behind a wrapper (`sudo grep`, `timeout 5 rg`), in the string a shell runs with `-c`,
-// or in what `eval` runs.
+// A search behind a wrapper (`sudo grep`, `timeout 5 rg`).
 function runsWrappedSearch(words) {
   const [name = "", ...rest] = unwrap(words);
-  if (runsSearch([name, rest[0] ?? ""].slice(0, name === "git" ? 2 : 1))) return true;
-  if (name === "eval") return namesSearch(rest.join(" "));
-  const script = rest.findIndex((word) => /^-[a-z]*c$/.test(word));
-  return SHELLS.includes(name) && script >= 0 && namesSearch(rest[script + 1] ?? "");
+  return runsSearch([name, rest[0] ?? ""].slice(0, name === "git" ? 2 : 1));
 }
 
-// Heuristic on purpose: a false positive only asks for a bypass marker, while a missed
-// search silently skips the index. A command is a search when a shell command in it starts with
-// a search tool. The shell reading only lets one of those through: when it reads every word, the
-// command holds no quoted string that names a search, which another shell may run, and every
-// command in it that runs a search filters output. A command it cannot read keeps that first
-// answer. A command the reading can follow is also a search when one of its commands runs one
-// behind a wrapper, through a shell's `-c` or `eval`, or after a lone `&`.
-function isGrepLikeShell(command, isRead) {
-  const tokens = isRead && MAYBE_SEARCH.test(command) ? tokenize(command) : null;
-  const isFirstAnswer = startsSearch(command);
-  if (!tokens) return isFirstAnswer;
-  if (isFirstAnswer && tokens.some(namesQuotedSearch)) return true;
-  const runs = isFirstAnswer ? runsSearch : runsWrappedSearch;
-  const commands = simpleCommands(tokens);
-  if (commands.some(hidesWord)) return isFirstAnswer;
-  return commands.some(({ words }, index) => runs(words) && !isOutputFilter(commands, index));
-}
+const isScriptOption = (word) => /^-[a-z]*c$/.test(word);
 
-const namesQuotedSearch = ({ word, isQuoted }) => isQuoted && namesSearch(word);
-const hidesWord = ({ words }) => words.some((word, at) => word.includes(EXPANSION)
-  && !isReadableExpansion(words, at));
+// The command text a shell named by any word of a command runs with `-c` (`flock f bash -c '...'`),
+// or that `eval` runs; undefined for any other command.
+function shellString(words) {
+  const evalAt = words.indexOf("eval");
+  if (evalAt >= 0) return words.slice(evalAt + 1).join(" ");
+  const shellAt = words.findIndex(isShell);
+  const rest = shellAt < 0 ? [] : words.slice(shellAt + 1);
+  const script = rest.findIndex(isScriptOption);
+  return script >= 0 ? rest[script + 1] ?? "" : undefined;
+}
 
 // The grep and rg options a search may carry and still have its places read, each taking the
 // same value in every version of the tool:
@@ -580,18 +289,100 @@ const PLACE_OPTIONS = {
 };
 // Git Bash names a drive as `/c/...`.
 const MSYS_DRIVE = /^\/([A-Za-z])(\/|$)/;
+// Files of these kinds hold docs, data, settings, logs or binaries, not code: a search that reads
+// one by name is not code research, wherever it sits.
+const NON_CODE_EXTENSIONS = new Set(("md markdown txt rst adoc log out err json jsonl ndjson yml"
+  + " yaml toml ini cfg conf csv tsv lock xml diff patch exe dll so dylib o obj lib pdb bin raw png"
+  + " jpg jpeg gif webp mp4 zip").split(" ").map((name) => `.${name}`));
 
 // The absolute path a word names; null on Windows for any other path from `/`, which Git Bash
 // maps through its own mount table (`/tmp`, `/usr`) or reads as a network share (`//host`).
-function placeOf(folder, word) {
+function absolutePath(folder, word) {
   if (process.platform !== "win32") return resolve(folder, word);
   if (word.startsWith("/") && !MSYS_DRIVE.test(word)) return null;
   return resolve(folder, word.replace(MSYS_DRIVE, "$1:/"));
 }
 
+
+// A file with no extension holds data (`VERSION`, `.gitignore`) unless it is one of these build
+// files; one that does not exist may be a folder a search walks once it does.
+const CODE_NAMES = new Set(("makefile gnumakefile dockerfile justfile rakefile gemfile vagrantfile"
+  + " build workspace").split(" "));
+const isNonCodeName = (path) => NON_CODE_EXTENSIONS.has(extname(path).toLowerCase());
+// A path's stats; undefined when they cannot be read: a path that does not exist, a name too long
+// for the file system, or a folder the user may not open. Such a path is judged by its name.
+function statOf(path) {
+  try {
+    return statSync(path, { throwIfNoEntry: false });
+  } catch {
+    return undefined;
+  }
+}
+const isNonCodeFile = (path) => {
+  const stat = statOf(path);
+  if (stat?.isDirectory()) return false;
+  if (extname(path) !== "") return isNonCodeName(path);
+  return Boolean(stat?.isFile()) && !CODE_NAMES.has(basename(path).toLowerCase());
+};
+// A last path part whose only wildcards are `*` and `?`.
+const SIMPLE_GLOB = new RegExp(`^[^${WILDCARD}]*(${WILDCARD}[*?][^${WILDCARD}]*)*$`);
+
+// The names in `folder` a simple glob matches, as Bash expands it: `*` and `?` never match a
+// leading dot.
+function matchingNames(folder, glob) {
+  const [literal, ...rest] = glob.split(WILDCARD);
+  const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = rest.map((chunk) => (chunk[0] === "*" ? "[^/]*" : ".") + escape(chunk.slice(1)));
+  const matches = new RegExp(`^${escape(literal)}${pattern.join("")}$`);
+  let names = [];
+  try {
+    names = readdirSync(folder);
+  } catch {
+    return [];
+  }
+  const showsHidden = literal.startsWith(".");
+  return names.filter((name) => matches.test(name) && (showsHidden || !name.startsWith(".")));
+}
+
+// The places a word names: each path, and whether it is a file that holds no code; null when the
+// places cannot be told. A word whose known end has a non-code extension names such a file
+// wherever its unknown or wildcard parts put it (`"$LOGS/run-$n.log"`, `posts/*/post.md`). A glob
+// whose wildcards are `*` and `?` in its last part names the files it matches. Any other glob,
+// and a word whose last part alone holds an unknown value, names the folder before that part.
+function placesOfWord(folder, word) {
+  const parts = word.split(/(?<=[\\/])/);
+  const marked = parts.findIndex(hasMarker);
+  if (marked < 0) {
+    const path = absolutePath(folder, word);
+    if (path) return [{ path, isNonCode: isNonCodeFile(path) }];
+    return isNonCodeName(word) ? [{ path: folder, isNonCode: true }] : null;
+  }
+  const last = parts.at(-1);
+  // A word that ends in a separator names folders, which are never files without code.
+  const namesFiles = !/[\\/]$/.test(last);
+  const tail = last.slice(Math.max(last.lastIndexOf(WILDCARD) + 2, last.lastIndexOf(UNKNOWN) + 1));
+  const isGlob = marked === parts.length - 1 && !last.includes(UNKNOWN) && SIMPLE_GLOB.test(last);
+  if (namesFiles && !isGlob && isNonCodeName(`name${tail}`)) return [{ path: folder, isNonCode: true }];
+  if (parts.slice(0, -1).some((part) => part.includes(UNKNOWN)) || parts[0].startsWith(UNKNOWN)) {
+    return null;
+  }
+  // A `..` past the first marked part may climb out of the folder before it.
+  if (parts.slice(marked).join("").includes("..")) return null;
+  const base = absolutePath(folder, parts.slice(0, marked).join("") || ".");
+  if (!base) return null;
+  if (isGlob && namesFiles) {
+    const paths = matchingNames(base, last).map((name) => join(base, name));
+    // A glob that matches nothing reaches the search as its own text, a file that does not exist,
+    // so only its name can tell what it is.
+    if (!paths.length) return isNonCodeName(`name${tail}`) ? [{ path: folder, isNonCode: true }] : null;
+    return paths.map((path) => ({ path, isNonCode: isNonCodeFile(path) }));
+  }
+  return [{ path: base, isNonCode: false }];
+}
+
 function placesOf(folder, words) {
-  const places = words.map((word) => placeOf(folder, word));
-  return places.includes(null) ? null : places;
+  const places = words.map((word) => placesOfWord(folder, word));
+  return places.includes(null) ? null : places.flat();
 }
 
 // One option word of a search: its name, and its value when the word or the next one holds it;
@@ -621,14 +412,15 @@ function readLongPlaceOption(options, arg, next) {
 }
 
 // The pattern-or-path operands of a search and the pattern files it reads; null on a `-` operand,
-// which reads the input by name, and on an option that cannot be read for sure.
+// which reads the input by name, on an option that cannot be read for sure, and on an option word
+// whose value is unknown.
 function readSearchOperands(options, args) {
   const operands = [];
   const files = [];
   let givesPattern = false;
   for (let at = 0; at < args.length; at++) {
     const arg = args[at];
-    if (arg === "-") return null;
+    if (arg === "-" || (arg.startsWith("-") && hasMarker(arg))) return null;
     if (arg === "--") {
       operands.push(...args.slice(at + 1));
       break;
@@ -647,87 +439,236 @@ function readSearchOperands(options, args) {
   return { operands, files, givesPattern };
 }
 
-// The files a lone `cat` writes into the pipe before a search, which reads only those.
-function pipedFiles(commands, index, folder) {
-  const source = commands[index - 1];
-  const [name = "", ...args] = source.words;
-  if (PIPES.includes(source.operator) || name !== "cat" || args.includes("-")) return null;
-  const files = args.filter((arg) => !arg.startsWith("-"));
-  return files.length ? placesOf(folder, files) : null;
-}
-
-// What a grep or rg run in `folder` reads: the paths it names, the files piped into it, or the
-// folder itself, which a recursive search walks; null when that cannot be told.
-function placesRead(commands, index, folder) {
-  const [tool = "", ...args] = commands[index].words;
+// What a grep or rg run in `folder` reads: the paths it names, or the folder itself, which a
+// recursive search walks, and its pattern files; null when that cannot be told. A pattern the
+// reading does not know can be an option or a path.
+function placesRead(words, folder) {
+  const [tool = "", ...args] = unwrap(words);
   const options = PLACE_OPTIONS[tool.toLowerCase()];
   const read = options && readSearchOperands(options, args);
   if (!read) return null;
-  const paths = read.givesPattern ? read.operands : read.operands.slice(1);
-  const searched = searchedPlaces(commands, index, folder, paths);
+  const [pattern = "", ...rest] = read.operands;
+  if (!read.givesPattern && hasMarker(pattern)) return null;
+  const paths = read.givesPattern ? read.operands : rest;
+  const searched = paths.length ? placesOf(folder, paths) : [{ path: folder, isNonCode: false }];
   const patternFiles = placesOf(folder, read.files);
   return searched && patternFiles && [...searched, ...patternFiles];
 }
 
-// The places a search walks, apart from its pattern files: its paths, the files piped into it, or
-// the folder. Only a search whose every option keeps it on its input reads the pipe: `-r` walks
-// the folder.
-function searchedPlaces(commands, index, folder, paths) {
-  if (paths.length) return placesOf(folder, paths);
-  if (!PIPES.includes(commands[index].operator)) return [folder];
-  return isInputSearch(commands[index].words) ? pipedFiles(commands, index, folder) : [folder];
+// The files a search that reads only its input gets: those `<` names, those `<` feeds the command
+// before it in the pipe, and those the `cat` before it writes into the pipe; null when a `cat`
+// anywhere else in that command may write files the reading cannot tell (`xargs cat`). Any other
+// input is output of another command, or text the command gives it, which is no code research.
+function inputPlaces(commands, index, folder) {
+  const { inputs, operator } = commands[index];
+  if (inputs.length) return placesOf(folder, inputs);
+  if (!PIPES.includes(operator)) return [];
+  const source = commands[index - 1];
+  if (!source.words.includes("cat")) return placesOf(folder, source.inputs);
+  const [name = "", ...args] = unwrap(programOf(source.words));
+  if (name !== "cat") return null;
+  return placesOf(folder, [...source.inputs, ...args.filter((arg) => !arg.startsWith("-"))]);
 }
 
-// The working folder after a command. A `cd` to an absolute path moves it only for the commands
-// `&&` joins to it, which run only when it worked; one in a pipe or behind `&` runs in a subshell
-// and moves nothing. A `cd` that can fail before `;` or a line break, a relative target, which
-// can resolve through CDPATH, `cd -`, `pushd`, `popd`, and a `cd` after `&&` or `||`, which may
-// be skipped, leave the folder unknown (null).
-function nextFolder(commands, index, folder) {
-  const { words, operator } = commands[index];
-  if (!["cd", "pushd", "popd"].includes(words[0])) return folder;
-  const after = commands[index + 1]?.operator;
-  if (PIPES.includes(operator) || PIPES.includes(after) || after === "&") return folder;
-  if (operator === "&&" || operator === "||" || after !== "&&") return null;
-  const target = words[0] === "cd" && words.length === 2 ? placeOf(folder ?? "/", words[1]) : null;
-  return target !== null && isAbsolute(words[1].replace(MSYS_DRIVE, "$1:/")) ? target : null;
+const readsInput = (command) => PIPES.includes(command.operator) || command.readsText
+  || command.inputs.length > 0;
+
+// The folders a `cd` may move to, from each folder the command may run in; null when one cannot
+// be told: `cd -`, `popd`, a `pushd` that turns the folder stack, or a target the reading does not
+// know.
+function cdTargets([name, ...args], folders) {
+  if (name === "popd" || args.length > 1) return null;
+  if (args.length === 0) return name === "cd" ? [homedir()] : null;
+  const [target] = args;
+  if (target === "-" || hasMarker(target)) return null;
+  if (name === "pushd" && /^[+-]\d+$/.test(target)) return null;
+  const places = folders.map((folder) => absolutePath(folder, target));
+  return places.includes(null) ? null : places;
 }
 
-// A `;`, `&`, `||` or line break ends the `&&` chain a `cd` moved the folder for.
-const ENDS_CHAIN = [";", "\n", "&", "||"];
+const CD_COMMANDS = ["cd", "pushd", "popd"];
 
-// The places a Bash search reads, as absolute paths; null when the reading cannot name every one,
-// and the search is then judged by the working folder.
-function searchPlaces(command, cwd) {
-  const tokens = tokenize(command);
-  if (!tokens || tokens.some(namesQuotedSearch)) return null;
-  const commands = simpleCommands(tokens);
-  if (commands.some(hidesWord)) return null;
-  const places = [];
-  let folder = cwd;
-  for (let index = 0; index < commands.length; index++) {
-    const { words, operator } = commands[index];
-    if (folder !== cwd && ENDS_CHAIN.includes(operator)) folder = null;
-    if ((runsSearch(words) || runsWrappedSearch(words)) && !isOutputFilter(commands, index)) {
-      const read = folder && placesRead(commands, index, folder);
-      if (!read) return null;
-      places.push(...read);
-    }
-    folder = nextFolder(commands, index, folder);
+// Each `cd`, `pushd` or `popd` in a read command with the words after it, wherever it sits in its
+// command (`command cd`, `time cd`, `{ cd`), its substitutions included.
+const cdsOf = (tokens) => allCommands(tokens).flatMap(({ words }) =>
+  words.flatMap((word, at) => (CD_COMMANDS.includes(word) ? [words.slice(at)] : [])));
+
+// The most folders a read command's `cd`s may reach before the reading stops following them:
+// each pass resolves every `cd` from every folder found, so the count grows with the power of
+// the number of `cd`s.
+const MOST_FOLDERS = 32;
+
+// The folders the commands of a read command may run in: those it starts in, and each folder a
+// `cd` in it may move to from any of them, and whether more were left out past MOST_FOLDERS. A
+// `cd` never takes a folder away, and every search is judged from all of them: Bash may skip a
+// `cd`, run it in a subshell, or run it before a search written ahead of it, in a loop or a
+// function.
+function lineFolders(tokens, startFolders) {
+  const cds = cdsOf(tokens);
+  let folders = startFolders;
+  for (let pass = 0; pass < cds.length; pass++) {
+    const targets = cds.flatMap((cd) => cdTargets(cd, folders) ?? []);
+    const next = [...new Set([...folders, ...targets])];
+    if (next.length > MOST_FOLDERS) return { folders, isCapped: true };
+    if (next.length === folders.length) break;
+    folders = next;
   }
-  return places.length ? places : null;
+  return { folders, isCapped: false };
 }
 
-function isShellSearch(payload) {
+// Whether a `cd` in a read command, or in a `-c` string it runs, moves where the reading cannot
+// tell.
+function movesUnplaced(tokens) {
+  return cdsOf(tokens).some((cd) => !cdTargets(cd, [homedir()]))
+    || allCommands(tokens).some(({ words }) => movesInScript(words));
+}
+
+function movesInScript(words) {
+  const script = shellString(words);
+  const tokens = script && !script.includes(UNKNOWN) && readCommand(script);
+  return Boolean(tokens) && movesUnplaced(tokens);
+}
+
+// Programs that run a command line given to them as a word (`xargs sh -c '...'`, `find -exec`,
+// `watch '...'`). A quoted search given to one is judged even on a line that starts no search.
+const COMMAND_RUNNERS = ["xargs", "find", "watch", "parallel", "su", "script"];
+const folderPlaces = (folders) => folders.map((path) => ({ path, isNonCode: false }));
+
+// The places each search in a read command may read, from the folders it starts in. A command
+// whose places cannot be told is judged by the fallback: the folders it may run in and those the
+// whole Bash command started in. When a `cd` anywhere in it moves where the reading cannot tell,
+// or its `cd`s reach too many folders to follow, the folder is lost, and every search in it is
+// also judged by the fallback.
+function placesOfTokens(tokens, startFolders, context) {
+  const commands = simpleCommands(tokens);
+  const lineStart = context.lineStart ?? startFolders;
+  const { folders, isCapped } = lineFolders(tokens, startFolders);
+  const fallback = [...new Set([...folders, ...lineStart])];
+  const isLost = Boolean(context.isLost) || isCapped || movesUnplaced(tokens);
+  const here = { ...context, lineStart, fallback, isLost };
+  return commands.flatMap((_, index) => [
+    ...nestedPlaces(commands, index, folders, here),
+    ...commandPlaces(commands, index, folders, here),
+  ]);
+}
+
+// Every simple command of a read command, those its substitutions run included.
+function allCommands(tokens) {
+  return simpleCommands(tokens).flatMap((command) => [command,
+    ...command.nested.flatMap((nested) => (nested ? allCommands(nested) : []))]);
+}
+
+// The context with what any command of the line may do with a here-document: a shell that may read
+// one as commands, or a program that may run one.
+function withRunners(tokens, context) {
+  const commands = allCommands(tokens);
+  return {
+    ...context,
+    hasShellInput: context.hasShellInput || commands.some(({ words }) => isShellInput(words)),
+    runsDocuments: context.runsDocuments || commands.some(({ words }) => runsDocument(words)),
+  };
+}
+
+// The places read by the commands a substitution runs, and by a here-document a shell runs.
+// Text the reading skips (an expansion's operand, arithmetic, a here-document whose expansions run
+// or that may run some other way) is judged by the fallback folders when it names a search. A
+// here-document a shell on the line may read is read as commands.
+function nestedPlaces(commands, index, folders, context) {
+  const command = commands[index];
+  const skipped = (text) => (namesSearch(text) ? folderPlaces(context.fallback) : []);
+  const documents = command.documents.flatMap((document) => {
+    if (context.hasShellInput) return textPlaces(document.body, folders, context);
+    const mayRun = context.runsDocuments || PIPES.includes(commands[index + 1]?.operator);
+    return document.expands || mayRun ? skipped(document.body) : [];
+  });
+  return [
+    ...command.nested.flatMap((tokens) => (tokens ? placesOfTokens(tokens, folders, context)
+      : folderPlaces(context.isFirstAnswer ? context.fallback : []))),
+    ...command.unread.flatMap(skipped),
+    ...documents,
+  ];
+}
+
+// A shell named by any word of a command that reads its commands from its input.
+// A wrapper given no command to run (`sudo -s`, `sudo -i`, a bare `wsl`) starts a shell that reads
+// its commands from its input.
+const startsShell = (words) => Object.hasOwn(WRAPPERS, programOf(words)[0] ?? "")
+  && unwrap(programOf(words)).length === 0;
+const isShellInput = (words) => startsShell(words) || words.some((word, at) => isShell(word)
+  && !words.slice(at + 1).some(isScriptOption));
+
+const DOCUMENT_RUNNERS = ["source", ".", "eval", ...COMMAND_RUNNERS];
+// Whether a command may run the text of a here-document anywhere on its line, its substitutions
+// included, or a file the line wrote one into: any word of it that names a shell, a program that
+// runs command lines, a program by its path, or one the reading cannot tell. A here-document piped
+// to another command may run there too.
+const runsDocument = (words) => startsShell(words) || words.some((word) => hasMarker(word)
+  || isShell(word) || DOCUMENT_RUNNERS.includes(word) || /[\\/]/.test(word));
+
+// The places a script another shell runs reads.
+function textPlaces(text, folders, context) {
+  const tokens = readCommand(text);
+  if (tokens) return placesOfTokens(tokens, folders, withRunners(tokens, context));
+  return namesSearch(text) ? folderPlaces(context.fallback ?? folders) : [];
+}
+
+// The places the words of a command name, each read alone; a word whose place cannot be told
+// names none.
+const namedPlaces = (words, folders) => folders.flatMap((folder) => words
+  .filter((word) => !word.startsWith("-")).flatMap((word) => placesOfWord(folder, word) ?? []));
+
+// The places one simple command's search reads. A search that reads only its input reads no file
+// of the project, unless `<` or a lone `cat` feeds it one. A quoted string that names a search is
+// judged by the fallback on a line that starts a search, on a line where a shell reads its commands
+// from its input, and given to a program that runs command lines; so is every search whose places
+// cannot be told, and every search once the folder is lost. The fallback is added beside the
+// places the command's words name, never in place of them.
+function commandPlaces(commands, index, folders, context) {
+  const command = commands[index];
+  const unknown = () => [...folderPlaces(context.fallback), ...namedPlaces(command.words, folders)];
+  const runs = context.isFirstAnswer ? runsSearch : runsWrappedSearch;
+  const script = runs(command.words) ? undefined : shellString(command.words);
+  if (script?.includes(UNKNOWN)) {
+    return context.isFirstAnswer || namesSearch(script) ? unknown() : [];
+  }
+  if (script !== undefined) return textPlaces(script, folders, context);
+  const mayRunQuoted = context.isFirstAnswer || context.hasShellInput
+    || command.words.some((word) => COMMAND_RUNNERS.includes(word));
+  if (mayRunQuoted && command.quoted.some(namesSearch)) return unknown();
+  if (!runs(command.words)) return [];
+  const isFilter = readsInput(command) && isInputSearch(unwrap(command.words));
+  const reads = folders.map((folder) => (isFilter ? inputPlaces(commands, index, folder)
+    : placesRead(command.words, folder)));
+  // A filter fed by another command's output reads no file, wherever it runs.
+  const readsFile = !isFilter || reads[0]?.length !== 0;
+  const isUnknown = reads.includes(null) || (context.isLost && readsFile);
+  return [...reads.flatMap((read) => read ?? []), ...(isUnknown ? unknown() : [])];
+}
+
+// The places a Bash command's searches read. Heuristic on purpose: a false positive only asks
+// for a bypass marker, while a missed search silently skips the index. A command is a search
+// when a shell command in it starts with a search tool, a check that reads no quotes. The shell
+// reading only narrows that answer: each command in it that runs a search is judged by the places
+// it reads. A command the reading cannot follow at all is judged by the working folder.
+function bashPlaces(command, cwd) {
+  const isFirstAnswer = startsSearch(command);
+  const tokens = readCommand(command);
+  if (!tokens) return isFirstAnswer ? folderPlaces([cwd]) : [];
+  return placesOfTokens(tokens, [cwd], withRunners(tokens, { isFirstAnswer }));
+}
+
+// Where a call searches. Only Bash commands are read word by word: how PowerShell passes words to
+// a program depends on its version and its argument-passing mode, which the command text does not
+// show, so a PowerShell command that names a search is judged by the working folder.
+function placesSearched(payload, cwd) {
+  if (payload.tool_name === "Grep" || payload.tool_name === "Glob") {
+    return folderPlaces([searchFolder(payload, cwd)]);
+  }
   const command = payload.tool_input?.command;
-  if (typeof command !== "string") return false;
-  if (hasBypassMarker(command)) return false;
-  return isGrepLikeShell(command, READ_TOOLS.includes(payload.tool_name));
-}
-
-function isSearch(payload) {
-  if (payload.tool_name === "Grep" || payload.tool_name === "Glob") return true;
-  return SHELL_TOOLS.includes(payload.tool_name) && isShellSearch(payload);
+  if (!SHELL_TOOLS.includes(payload.tool_name) || typeof command !== "string") return [];
+  if (hasBypassMarker(command) || !MAYBE_SEARCH.test(command)) return [];
+  if (payload.tool_name !== "Bash") return startsSearch(command) ? folderPlaces([cwd]) : [];
+  return bashPlaces(command, cwd);
 }
 
 function blockMessage(indexFolder) {
@@ -751,15 +692,12 @@ function blockMessage(indexFolder) {
 }
 
 // A search counts when a place it reads and an indexed project overlap: the place is inside one,
-// or holds the one the session works in. A Bash search is judged by the paths it reads when the
-// reading can name them all, and any other search by the place it runs.
+// or holds the one the session works in. A file that holds no code never counts.
 function blockReason(payload) {
-  if (!isSearch(payload)) return null;
   const cwd = nonEmptyString(payload.cwd) ?? process.cwd();
-  const places = READ_TOOLS.includes(payload.tool_name)
-    ? searchPlaces(payload.tool_input.command, cwd) : null;
-  for (const place of places ?? [searchFolder(payload, cwd)]) {
-    const indexFolder = findIndexFolder(place) ?? indexWithin(place, cwd);
+  for (const { path, isNonCode } of placesSearched(payload, cwd)) {
+    if (isNonCode) continue;
+    const indexFolder = findIndexFolder(path) ?? indexWithin(path, cwd);
     if (indexFolder) return blockMessage(indexFolder);
   }
   return null;
