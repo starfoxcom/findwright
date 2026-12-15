@@ -354,8 +354,12 @@ function placesOfWord(folder, word) {
   if (parts.slice(marked).join("").includes("..")) return null;
   const base = absolutePath(folder, parts.slice(0, marked).join("") || ".");
   if (!base) return null;
-  if (marked === parts.length - 1 && !last.includes(UNKNOWN) && SIMPLE_GLOB.test(last)) {
+  // A glob that ends in a separator names folders, which the folder before it holds.
+  const namesFiles = !/[\\/]$/.test(last);
+  if (marked === parts.length - 1 && namesFiles && !last.includes(UNKNOWN) && SIMPLE_GLOB.test(last)) {
     const paths = matchingNames(base, last).map((name) => join(base, name));
+    // A glob that matches nothing tells nothing about what the search reads.
+    if (!paths.length) return null;
     return paths.map((path) => ({ path, isNonCode: isNonCodeFile(path) }));
   }
   return [{ path: base, isNonCode: false }];
@@ -475,37 +479,15 @@ function cdWords(words) {
   return CD_COMMANDS.includes(program[0]) ? program : null;
 }
 
-// Whether every `cd` on a flat line goes where the reading can tell.
-const knowsEveryCd = (commands, startFolders) => commands.every(({ words }) => {
-  const cd = cdWords(words);
-  return !cd || cdTargets(cd, startFolders) !== null;
-});
-
-// The folders the next command may run in. On a flat line, a `cd` to a folder that exists moves
-// every command after it, one whose target may not exist moves only the commands `&&` joins to
-// it, which run only when it worked, and one that `&&` or `||` may skip adds its target. One in a
-// pipe or behind `&` runs in a subshell and moves nothing. `seen` collects every folder a command
-// may run in, which a `;`, `&`, `||` or line break goes back to. On any other line a `cd` only
-// adds its targets, or the line's fallback folders when they cannot be told.
-function nextFolders(commands, index, folders, state) {
-  const { words, operator } = commands[index];
-  const cd = cdWords(words);
+// The folders the next command may run in. A `cd` adds the folders it may move to, or the
+// fallback folders when they cannot be told, and never takes one away: Bash may skip it, run it in
+// a subshell or repeat it, which the hook does not follow.
+function nextFolders(command, folders, fallback) {
+  const cd = cdWords(command.words);
   if (!cd) return folders;
-  const targets = cdTargets(cd, folders) ?? state.fallback(folders);
-  const union = [...new Set([...folders, ...targets])];
-  if (!state.isFlat) return union;
-  const after = commands[index + 1]?.operator;
-  if (PIPES.includes(operator) || PIPES.includes(after) || after === "&") return folders;
-  const mayBeSkipped = operator === "&&" || operator === "||";
-  if (!mayBeSkipped && targets.every(isFolder)) {
-    state.seen.splice(0, state.seen.length, ...targets);
-    return targets;
-  }
-  state.seen.push(...targets);
-  return !mayBeSkipped && after === "&&" ? targets : union;
+  return [...new Set([...folders, ...(cdTargets(cd, folders) ?? fallback)])];
 }
 
-const ENDS_CHAIN = [";", "\n", "&", "||"];
 // Programs that run a command line given to them as a word (`xargs sh -c '...'`, `find -exec`,
 // `watch '...'`). A quoted search given to any other program is text it reads, such as a commit
 // message or a sed script.
@@ -513,33 +495,38 @@ const COMMAND_RUNNERS = ["xargs", "find", "watch", "parallel", "su", "script"];
 const folderPlaces = (folders) => folders.map((path) => ({ path, isNonCode: false }));
 
 // The places each search in a read command may read, from the folders it starts in. A command
-// whose places cannot be told is judged by the fallback: the folders it may run in, those its
-// reading started in, and those the whole Bash command started in. What a line runs is seen by the
-// commands nested in it too: a shell that may read a here-document, or a program that may run one.
+// whose places cannot be told is judged by the fallback: the folders it may run in and those the
+// whole Bash command started in.
 function placesOfTokens(tokens, startFolders, context) {
   const commands = simpleCommands(tokens);
-  const hasShellInput = context.hasShellInput || commands.some(({ words }) => isShellInput(words));
-  const runsDocuments = context.runsDocuments || commands.some(({ words }) => runsDocument(words));
   const lineStart = context.lineStart ?? startFolders;
-  const state = {
-    isFlat: context.isFlat && knowsEveryCd(commands, startFolders),
-    seen: [...startFolders],
-    fallback: (folders) => [...new Set([...folders, ...startFolders, ...lineStart])],
-  };
   const places = [];
   let folders = startFolders;
   for (let index = 0; index < commands.length; index++) {
-    if (state.isFlat && ENDS_CHAIN.includes(commands[index].operator)) {
-      folders = [...new Set(state.seen)];
-    }
-    const here = {
-      ...context, lineStart, fallback: state.fallback(folders), hasShellInput, runsDocuments,
-    };
+    const fallback = [...new Set([...folders, ...lineStart])];
+    const here = { ...context, lineStart, fallback };
     places.push(...nestedPlaces(commands, index, folders, here));
     places.push(...commandPlaces(commands, index, folders, here));
-    folders = nextFolders(commands, index, folders, state);
+    folders = nextFolders(commands[index], folders, fallback);
   }
   return places;
+}
+
+// Every simple command of a read command, those its substitutions run included.
+function allCommands(tokens) {
+  return simpleCommands(tokens).flatMap((command) => [command,
+    ...command.nested.flatMap((nested) => (nested ? allCommands(nested) : []))]);
+}
+
+// The context with what any command of the line may do with a here-document: a shell that may read
+// one as commands, or a program that may run one.
+function withRunners(tokens, context) {
+  const commands = allCommands(tokens);
+  return {
+    ...context,
+    hasShellInput: context.hasShellInput || commands.some(({ words }) => isShellInput(words)),
+    runsDocuments: context.runsDocuments || commands.some(({ words }) => runsDocument(words)),
+  };
 }
 
 // The places read by the commands a substitution runs, and by a here-document a shell runs.
@@ -569,18 +556,19 @@ function isShellInput(words) {
 }
 
 const DOCUMENT_RUNNERS = ["source", ".", "eval", ...COMMAND_RUNNERS];
-// Whether a command may run the text of a here-document anywhere on its line, or a file the line
-// wrote one into: a shell, a program that runs command lines, one named by its path, or one whose
-// name the reading cannot tell. A here-document piped to another command may run there too.
+// Whether a command may run the text of a here-document anywhere on its line, its substitutions
+// included, or a file the line wrote one into: a shell, a program that runs command lines, one
+// named by its path, or one whose name the reading cannot tell. A here-document piped to another
+// command may run there too.
 function runsDocument(words) {
   const [name = ""] = unwrap(programOf(words));
   return hasMarker(name) || isShell(name) || DOCUMENT_RUNNERS.includes(name) || /[\\/]/.test(name);
 }
 
-// The places a script another shell runs reads. Its own reading says whether its line is flat.
+// The places a script another shell runs reads.
 function textPlaces(text, folders, context) {
-  const read = readCommand(text);
-  if (read) return placesOfTokens(read.tokens, folders, { ...context, isFlat: read.isFlat });
+  const tokens = readCommand(text);
+  if (tokens) return placesOfTokens(tokens, folders, withRunners(tokens, context));
   return startsSearch(text) ? folderPlaces(context.fallback ?? folders) : [];
 }
 
@@ -613,9 +601,9 @@ function commandPlaces(commands, index, folders, context) {
 // it reads. A command the reading cannot follow at all is judged by the working folder.
 function bashPlaces(command, cwd) {
   const isFirstAnswer = startsSearch(command);
-  const read = readCommand(command);
-  if (!read) return isFirstAnswer ? folderPlaces([cwd]) : [];
-  return placesOfTokens(read.tokens, [cwd], { isFirstAnswer, isFlat: read.isFlat });
+  const tokens = readCommand(command);
+  if (!tokens) return isFirstAnswer ? folderPlaces([cwd]) : [];
+  return placesOfTokens(tokens, [cwd], withRunners(tokens, { isFirstAnswer }));
 }
 
 // Where a call searches. Only Bash commands are read word by word: how PowerShell passes words to

@@ -200,18 +200,12 @@ const ROWS = [
     shell(`cd "${slashes(plain)}/missing"; grep -rn foo .`), true],
   ["a cd before ; whose grep only filters another command's output is allowed",
     shell(`cd "${slashes(indexed)}"; git log --oneline | grep fix`), false],
-  ["a search after a cd to a folder that exists runs in that folder",
-    shell(`cd "${slashes(plain)}" && grep a package.json; grep -rn b .`), false],
   ["a search after the && chain of a cd to a missing folder is judged by the working folder",
     shell(`cd "${slashes(plain)}/missing" && grep a x.mjs; grep -rn b .`), true],
   ["a pattern file outside the index does not stand in for the folder a search walks",
     shell(`rg -f "${outsideFile}"`), true],
-  ["a cd to a relative folder outside the index lets a grep it gates through",
-    shell("cd ../plain && grep -rn version ."), false],
   ["a recursive grep of a folder that holds the index is blocked",
     shell(`grep -rn foo "${slashes(root)}"`), true],
-  ["a variable set earlier to a folder outside the index lets a grep of its file through",
-    shell(`S="${slashes(plain)}"; git status && git push; grep -n foo "$S/a.mjs"`), false],
   ["a variable set earlier to the index folder still blocks a recursive grep of it",
     shell(`S="${slashes(indexed)}"; grep -rn foo "$S"`), true],
   ["a glob elsewhere in the command does not hide where a grep reads",
@@ -229,8 +223,6 @@ const ROWS = [
   ["a search in a here-document a shell runs is blocked", shell("bash <<'EOF'\ngrep -rn foo .\nEOF"), true],
   ["a grep of each code file a loop names is blocked",
     shell('for f in a.mjs b.mjs; do grep -n x "$f"; done'), true],
-  ["a grep of each notes file a loop names is allowed",
-    shell('for f in a.md b.md; do grep -n x "$f"; done'), false],
   ["a search named in a commit message is allowed", shell('git commit -m "fix: x | grep y"'), false],
   ["a search in a command line xargs runs is blocked", shell("ls | xargs sh -c 'grep -rn foo .'"), true],
   ...[
@@ -272,11 +264,13 @@ const ROWS = [
     `cd "${slashes(plain)}"; command cd "${slashes(indexed)}"; grep -rn foo .`,
     `grep -rn foo "${slashes(plain)}"/{a,../indexed/src}`,
     `grep -rn foo "${slashes(plain)}"/*/../../indexed/src`,
+    "grep -rn foo */",
+    "grep -rn foo nothing-matches-*",
+    "cat > s.sh <<'EOF'\ngrep -rn foo .\nEOF\nout=$(bash s.sh)",
+    `cd "${slashes(plain)}" && grep -rn foo ~-/src`,
+    "ls src && grep -rn foo $_",
+    `function f { :; D="${slashes(plain)}"; }; grep -rn foo $D`,
   ].map((command) => [`a search the reading cannot place stays blocked: ${command}`, shell(command), true]),
-  ["a variable set before a pipe still names the file a grep reads",
-    shell(`F="${slashes(outsideFile)}"; grep -n x "$F" | head`), false],
-  ["a variable set before a loop still names the file a grep in it reads",
-    shell(`F="${slashes(outsideFile)}"; for i in 1 2; do grep -n x "$F"; done`), false],
   ["the bypass marker lets grep through",
     shell("grep -rn foo . # FINDWRIGHT_BYPASS: markdown only"), false],
   ["a Read call is never blocked",
@@ -296,19 +290,6 @@ if (process.platform === "win32") {
 
 test("the refusal says the bypass marker works in a Monitor command too", () => {
   assert.match(run(shell("grep -rn foo .")).stderr, /Bash, PowerShell or Monitor command/);
-});
-
-test("a file named through $HOME inside the index is still blocked", () => {
-  const home = { ...process.env, HOME: root, USERPROFILE: root };
-  for (const path of ['"$HOME/indexed/a.mjs"', "${HOME}/indexed/a.mjs"]) {
-    assert.equal(run(shell(`grep -n version ${path}`, plain), home).code, 2, path);
-  }
-});
-
-test("a variable from the environment names the place a grep reads", () => {
-  const command = shell('grep -n x "$FINDWRIGHT_TEST_DIR/a.mjs"');
-  assert.equal(run(command, { ...process.env, FINDWRIGHT_TEST_DIR: slashes(plain) }).code, 0);
-  assert.equal(run(command, { ...process.env, FINDWRIGHT_TEST_DIR: slashes(indexed) }).code, 2);
 });
 
 test("a cd to a relative folder while CDPATH is set is judged by the working folder", () => {
