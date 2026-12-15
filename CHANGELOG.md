@@ -193,8 +193,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## How to maintain this file
 
-- Add entries under `[Unreleased]` as you work.
-- On release: rename `[Unreleased]` to `[X.Y.Z] - YYYY-MM-DD` and start a new `[Unreleased]` block above it.
+- Each pull request adds its entry as a file of its own under `changelog.d/`, never under `[Unreleased]`, so pull requests open at the same time never conflict here. `changelog.d/README.md` holds the format.
+- On release: `python3 .github/scripts/changelog_compile.py X.Y.Z YYYY-MM-DD` (`python` on Windows) folds the fragments, and any entry still under `[Unreleased]`, into a new `[X.Y.Z] - YYYY-MM-DD` section below `[Unreleased]`.
 - Categories (use as needed): **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**, **Security**.
 - One bullet per user-visible change. Skip refactors with no user-visible effect.
 - Link issue/PR numbers when relevant: `- Added X behavior ([#42](link))`.
