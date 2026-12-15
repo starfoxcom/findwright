@@ -8,13 +8,16 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isObject } from "./store.mjs";
 import { guidanceState, installGuidance, removeGuidance } from "./guidance.mjs";
-import { absoluteOr, claudeConfigDir } from "./paths.mjs";
+import { absoluteOr, claudeConfigDir, realPath } from "./paths.mjs";
 
 const MATCHER = "Grep|Glob|Bash|PowerShell";
 const HOOK_PATH = fileURLToPath(new URL("../hooks/findwright-first.mjs", import.meta.url));
 // A quoted command string, because `args` is not a hook field the docs promise.
 const COMMAND = `node "${HOOK_PATH.replaceAll("\\", "/")}"`;
 const OUR_HOOK = { type: "command", command: COMMAND, timeout: 10 };
+const OUR_SCRIPT = realPath(HOOK_PATH);
+// The shape install writes: node and one quoted script path.
+const NODE_SCRIPT = /^node "([^"]+)"$/;
 const SCRIPT_NAME = /[\w.-]+-first\.(?:py|mjs)(?!\w)/g;
 // The marketplace FindWright ships from, as Claude Code's settings name it for auto-update.
 const MARKETPLACE = "wrights";
@@ -139,8 +142,13 @@ function allPretoolHooks(settings) {
   return pretoolEntries(settings).flatMap(hooksOf);
 }
 
+// Ours when it runs this helper's hook script, even through a link: a home folder that is a
+// junction or symlink writes one path into settings while this module runs from the other.
 function isOurs(hook) {
-  return hook?.command === COMMAND;
+  if (typeof hook?.command !== "string") return false;
+  if (hook.command === COMMAND) return true;
+  const script = NODE_SCRIPT.exec(hook.command)?.[1];
+  return script !== undefined && realPath(script) === OUR_SCRIPT;
 }
 
 function hasOurHook(settings) {
