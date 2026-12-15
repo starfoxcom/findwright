@@ -7,12 +7,12 @@
 
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync }
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync }
   from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
-import { claudeConfigDir, findwrightHome } from "./paths.mjs";
+import { claudeConfigDir, findwrightHome, realPath } from "./paths.mjs";
 
 const RELEASES = "https://github.com/starfoxcom/findwright/releases/download/";
 const DOWNLOAD_TIMEOUT_MS = 60_000;
@@ -32,14 +32,6 @@ const installedEntry = (folder, ...parts) => join(folder, "node_modules", "findw
 export function helperFolder(env = process.env) {
   return join(findwrightHome(env), "helper");
 }
-
-const realPath = (path) => {
-  try {
-    return realpathSync.native(path);
-  } catch {
-    return path;
-  }
-};
 
 /** True when `file` belongs to the helper setup installed, not a checkout or another copy. */
 export function isInstalledHelper(file, env = process.env) {

@@ -1,9 +1,9 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runHome } from "../src/home.mjs";
 import { guidancePath, refreshGuidance } from "../src/guidance.mjs";
@@ -182,6 +182,28 @@ test("status lists other -first hook scripts, not ours and not other hooks", () 
     autoUpdate: null,
     guidance: "missing",
   });
+});
+
+test("our hook written through a link counts as ours; another copy of the script does not", () => {
+  // A junction on Windows, a directory symlink elsewhere: the path a home folder link gives.
+  const link = join(dir, "linked-hooks");
+  symlinkSync(dirname(HOOK_PATH), link, "junction");
+  const throughLink = `node "${join(link, "findwright-first.mjs").replaceAll("\\", "/")}"`;
+  const linked = { matcher: MATCHER, hooks: [{ ...OUR_HOOK, command: throughLink }] };
+  const file = fileWith("linked", JSON.stringify({ hooks: { PreToolUse: [linked] } }));
+  const status = runHome("status", envFor(file)).json;
+  assert.deepEqual([status.hook, status.others], [true, []], "status");
+  assert.equal(runHome("install-hook", envFor(file)).json.already, true, "install adds no second entry");
+  runHome("remove-hook", envFor(file));
+  assert.deepEqual(readJson(file), { hooks: { PreToolUse: [] } }, "remove takes it out");
+
+  const copy = join(dir, "other-copy", "hooks", "findwright-first.mjs");
+  mkdirSync(dirname(copy), { recursive: true });
+  writeFileSync(copy, "");
+  const other = { matcher: MATCHER, hooks: [{ ...OUR_HOOK, command: `node "${copy}"` }] };
+  const otherFile = fileWith("other-copy", JSON.stringify({ hooks: { PreToolUse: [other] } }));
+  const otherStatus = runHome("status", envFor(otherFile)).json;
+  assert.deepEqual([otherStatus.hook, otherStatus.others], [false, ["findwright-first.mjs"]], "copy");
 });
 
 test("an unknown home action is refused with usage", () => {
