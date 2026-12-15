@@ -290,6 +290,7 @@ const ROWS = [
     'grep -rn foo "${dirs[@]}/notes.md"',
     'grep -rn foo "$@.md"',
     "shopt -s nullglob; grep -rn foo zz*.md",
+    "IFS=1; grep -rn foo .$((1)).md",
   ].map((command) => [`a search the reading cannot place stays blocked: ${command}`, shell(command), true]),
   ["the bypass marker lets grep through",
     shell("grep -rn foo . # FINDWRIGHT_BYPASS: markdown only"), false],

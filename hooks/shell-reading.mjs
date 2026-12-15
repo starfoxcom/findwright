@@ -1,9 +1,10 @@
 // Reads a Bash command into simple commands the way Bash splits it, for the search hook. A part
 // whose value can change at run time (any variable, a command substitution, arithmetic, a tilde
-// form other than the home folder) reads as UNKNOWN, followed by SPLIT when it stands outside
-// double quotes, and an unquoted glob or brace character as WILDCARD followed by that character,
-// since either can turn into other words or file names. The commands a substitution runs are read
-// too, and kept beside the command that holds it, so each can be judged on its own.
+// form other than the home folder) reads as UNKNOWN, followed by SPLIT where Bash splits it into
+// words (outside double quotes, or a list such as `"$@"` inside them), and an unquoted glob or
+// brace character as WILDCARD followed by that character, since either can turn into other words
+// or file names. The commands a substitution runs are read too, and kept beside the command that
+// holds it, so each can be judged on its own.
 import { homedir } from "node:os";
 
 // The reading refuses control characters in the command, so a command cannot spell any marker.
@@ -280,7 +281,7 @@ class Reader {
       this.at++;
       return true;
     }
-    if (rest.startsWith("$((")) return this.skipArithmetic();
+    if (rest.startsWith("$((")) return this.skipArithmetic(!isInQuotes);
     if (rest.startsWith("$(")) return this.readSubstitution(this.at + 2, !isInQuotes);
     // Where a braced expansion ends depends on the quotes, expansions and braces inside it, which
     // the reading does not follow, so one that holds any is not read.
@@ -298,13 +299,13 @@ class Reader {
     return true;
   }
 
-  skipArithmetic() {
+  skipArithmetic(splits) {
     let depth = 0;
     for (let at = this.at + 1; at < this.command.length; at++) {
       if (this.command[at] === "(") depth++;
       if (this.command[at] === ")" && --depth === 0) {
         this.tokens.push({ unread: this.command.slice(this.at, at + 1) });
-        this.append(UNKNOWN);
+        this.appendUnknown(splits);
         this.at = at + 1;
         return true;
       }
