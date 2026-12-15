@@ -288,10 +288,12 @@ class Reader {
     if (rest[1] === "{" && (!braced || /[$`'"{\\]/.test(braced[1]))) return null;
     const plain = NAME.exec(rest.slice(1));
     const name = braced ? braced[1] : plain?.[0];
-    if (braced && NAME.exec(name)?.[0] !== name) this.tokens.push({ unread: name });
-    // `$HOME` is the home folder, as `~` is; any other variable can hold anything.
+    const isName = Boolean(name) && NAME.exec(name)?.[0] === name;
+    if (braced && !isName) this.tokens.push({ unread: name });
+    // `$HOME` is the home folder, as `~` is; any other variable can hold anything. Only a plain
+    // name in double quotes stays one word: `"$@"`, `"${a[@]}"` and `"${!p@}"` give one per value.
     if (name === "HOME") this.append(homedir());
-    else this.appendUnknown(!isInQuotes);
+    else this.appendUnknown(!isInQuotes || !isName);
     this.at += braced ? braced[0].length : 1 + (plain?.[0].length ?? 1);
     return true;
   }

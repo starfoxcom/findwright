@@ -15,6 +15,8 @@ writeFileSync(join(indexed, ".findwright", "index.db"), "");
 mkdirSync(plain, { recursive: true });
 mkdirSync(join(indexed, "src"), { recursive: true });
 writeFileSync(join(indexed, "src", "a.mjs"), "");
+mkdirSync(join(indexed, "docs"), { recursive: true });
+writeFileSync(join(indexed, "docs", "notes.md"), "");
 after(() => rmSync(root, { recursive: true, force: true }));
 
 function run(stdin, env = process.env) {
@@ -285,6 +287,9 @@ const ROWS = [
     "grep -rn foo {src,notes}.md",
     "grep -rn foo $DIRS.md",
     "grep -n foo $S/notes.md",
+    'grep -rn foo "${dirs[@]}/notes.md"',
+    'grep -rn foo "$@.md"',
+    "shopt -s nullglob; grep -rn foo zz*.md",
   ].map((command) => [`a search the reading cannot place stays blocked: ${command}`, shell(command), true]),
   ["the bypass marker lets grep through",
     shell("grep -rn foo . # FINDWRIGHT_BYPASS: markdown only"), false],

@@ -379,9 +379,9 @@ function placesOfWord(folder, word) {
   if (!base) return null;
   if (isGlob && namesFiles) {
     const paths = matchingNames(base, last).map((name) => join(base, name));
-    // A glob that matches nothing reaches the search as its own text, a file that does not exist,
-    // so only its name can tell what it is.
-    if (!paths.length) return isNonCodeName(`name${tail}`) ? [{ path: folder, isNonCode: true }] : null;
+    // A glob that matches nothing reaches the search as its own text, or as no word at all once
+    // `nullglob` is set, which leaves the search its default places.
+    if (!paths.length) return null;
     return paths.map((path) => ({ path, isNonCode: isNonCodeFile(path) }));
   }
   return [{ path: base, isNonCode: false }];
