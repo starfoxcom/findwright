@@ -7,7 +7,7 @@ import {
   mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { scoredSearches, transcriptsOf } from "./hits.mjs";
+import { sessionSearches, transcriptsOf } from "./hits.mjs";
 import { findwrightHome } from "./paths.mjs";
 import { isObject } from "./store.mjs";
 
@@ -114,12 +114,13 @@ export function setProject(root, kind) {
   return { kind };
 }
 
-// Every scored search of the project's sessions made in [from, to), oldest first, each with
-// its session. A transcript last written before `from` holds no such search and is not read.
+// Every scored search of the project's sessions and their helper sessions made in [from, to),
+// oldest first, each with its session. A transcript last written before `from` holds no such
+// search and is not read; a helper only writes while its session runs, so it is skipped with it.
 function searchesIn(root, from, to) {
   return transcriptsOf(root)
     .filter((file) => statSync(file).mtimeMs >= from)
-    .flatMap((file) => scoredSearches(file, root).map((search) => ({ ...search, session: basename(file) })))
+    .flatMap((file) => sessionSearches(file, root).map((search) => ({ ...search, session: basename(file) })))
     .filter((search) => search.at !== null && search.at >= from && search.at < to)
     .sort((a, b) => a.at - b.at);
 }

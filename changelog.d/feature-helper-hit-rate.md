@@ -1,0 +1,3 @@
+### Fixed
+
+- **The hit rate counts the searches of the helper sessions a session starts.** The rate recorded at a session's close, and the usage counts it sends, came from the main session's own searches alone, so a session that left its searching to helpers recorded a rate from a few lookups, or none. Each helper's searches are now scored on its own transcript and counted with the session that started it, the way the saving estimate already read them. On this computer, helper sessions since 2026-12-01 ran 129 searches, 21 of them scored ([#299](https://github.com/starfoxcom/findwright/issues/299)).

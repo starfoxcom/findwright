@@ -13,7 +13,7 @@ What the counts mean:
 
 - `sessions`: sessions with at least one scored search.
 - `searches`: scored lookups. A lookup is a run of back-to-back searches that the session followed, within its next few tool calls, by opening an existing project file for the first time. Files it already had open or wrote new score nothing. A run of regex searches that listed every match and left the opened file out scores nothing when each search either had globs that left the file out or had no pattern matching the file's path or any line the file is known to have held, since it was not looking for that file. Those lines are the file as the session found it when it opened it: the opening read when it showed the whole file, or else the file as the index reads it when nothing can have changed it since the open: the session did not change it, and it was last written at least 2 s before the open. A file that held the searched text still scores as a miss, since the answer should have named it, and so does a file the score cannot be sure of: one the session changed or something wrote after the open, or a file that is not a regular file inside the repo, such as a symlink.
-- `hits`: lookups where a search of the run named the file opened, the hit rate FindWright scores on each session.
+- `hits`: lookups where a search of the run named the file opened, the hit rate FindWright scores on each session, its helper sessions' lookups included.
 - `bytes`: the size of each lookup's answer, from the search that named the file or else the last search of the run, counted up to 65 536 bytes.
 
 ## What it keeps
