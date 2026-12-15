@@ -1,8 +1,9 @@
 name: Tests
 
 # Runs the test suite on Linux and Windows on every pull request, since
-# FindWright reads paths and line endings that differ between the two. No
-# path filter: a required check must report on every PR.
+# FindWright reads paths and line endings that differ between the two, plus
+# one macOS job on the Node build named in the matrix. No path filter: a
+# required check must report on every PR.
 
 on:
   pull_request:
