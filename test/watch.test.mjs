@@ -1,14 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { EventEmitter, once } from "node:events";
+import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { openIndex, refresh, refreshPaths } from "../src/store.mjs";
-import { watchTree } from "../src/watch.mjs";
+import { TreeWatcher, watchTree } from "../src/watch.mjs";
 
 const isWatched = process.platform === "win32";
 
@@ -84,6 +84,23 @@ test("the watcher reports every change made before the call", { skip: !isWatched
   } finally {
     watcher.close();
   }
+});
+
+test("an overflow while a call waits costs that call one full check, not the watcher", async () => {
+  const root = repo();
+  mkdirSync(join(root, ".findwright"));
+  let report;
+  const watcher = new TreeWatcher(root, { watchFolder: (_folder, _options, listener) => {
+    report = listener;
+    return Object.assign(new EventEmitter(), { close() {} });
+  } });
+  const cookieEvent = () => `.findwright/${readdirSync(join(root, ".findwright"))[0]}`;
+  const waiting = watcher.changes();
+  report("change", null);
+  assert.deepEqual(await waiting, { full: true }, "the waiting call gets a full check at once");
+  const next = watcher.changes();
+  report("rename", cookieEvent());
+  assert.equal((await next).full, false, "the next call is still served by the watcher");
 });
 
 test("a server's search sees the edits, new files and deletes made between calls", async () => {

@@ -15,7 +15,8 @@ const WATCHED_PLATFORMS = new Set(["win32"]);
 // Past this many changed paths, checking every file costs less than checking each one.
 const MAX_CHANGED_PATHS = 256;
 // A full check at least this often, for the changes no event in the tree reports: a global
-// excludes file, or git starting or stopping to track a file without the file changing.
+// excludes file, git starting or stopping to track a file without the file changing, or a file a
+// process still holds open, since Windows reports a cached write only once it reaches the disk.
 const FULL_CHECK_EVERY_MS = 5 * 60 * 1000;
 // How long a cookie's event may take; one that never comes gives the watcher up for the session.
 const COOKIE_TIMEOUT_MS = 1000;
@@ -28,8 +29,8 @@ const FULL = Object.freeze({ full: true });
  * `{ full: false, paths }`: each path that changed since the last call, mapped to whether it was
  * created, deleted or renamed. The watcher never keeps the process alive.
  */
-export function watchTree(root, { platform = process.platform } = {}) {
-  if (!WATCHED_PLATFORMS.has(platform)) return null;
+export function watchTree(root) {
+  if (!WATCHED_PLATFORMS.has(process.platform)) return null;
   try {
     return new TreeWatcher(root);
   } catch {
@@ -37,7 +38,11 @@ export function watchTree(root, { platform = process.platform } = {}) {
   }
 }
 
-class TreeWatcher {
+/**
+ * The watcher `watchTree` returns, on any platform. `watchFolder` starts the recursive watch and
+ * takes `fs.watch`'s arguments; it is `fs.watch` unless a test passes its own.
+ */
+export class TreeWatcher {
   #root;
   #handle;
   #paths = new Map();
@@ -47,9 +52,9 @@ class TreeWatcher {
   #cookies = new Map();
   #cookieCount = 0;
 
-  constructor(root) {
+  constructor(root, { watchFolder = watch } = {}) {
     this.#root = root;
-    this.#handle = watch(root, { recursive: true, persistent: false },
+    this.#handle = watchFolder(root, { recursive: true, persistent: false },
       (type, name) => this.#onChange(type, name));
     this.#handle.on("error", () => this.#giveUp());
   }
@@ -85,10 +90,13 @@ class TreeWatcher {
   }
 
   // An event with no file name says something changed but not what: Node never promises the name,
-  // and an overflow, where the system dropped events it could not hold, reports none.
+  // and an overflow, where the system dropped events it could not hold, reports none. A cookie's
+  // event may be among the dropped ones, so a waiting call goes on at once: the full check it now
+  // gets covers every change the dropped events described.
   #onChange(type, name) {
     if (name == null) {
       this.#needsFull = true;
+      for (const settle of [...this.#cookies.values()]) settle();
       return;
     }
     const path = String(name).replaceAll("\\", "/");
