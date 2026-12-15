@@ -3,13 +3,13 @@
 // Each session's figure is appended to .findwright/hits.jsonl; `assess` reads the
 // misses back and says why they missed and what config change would help.
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { find } from "./find.mjs";
 import { fileIncludes, linesOf } from "./lines.mjs";
 import { absoluteOr, claudeConfigDir } from "./paths.mjs";
 import { searchBudget, sessionPattern } from "./query.mjs";
-import { checkOwnFolder, configChangedAt, globFilter, readText, UNREADABLE } from "./store.mjs";
+import { checkOwnFolder, configChangedAt, globFilter, readText, realInside, UNREADABLE } from "./store.mjs";
 import { estimateSaving, helperTranscripts, mergeGroups, searchGroups } from "./savings.mjs";
 
 const SEARCH_TOOL = /^mcp__findwright__(find|search)$/;
@@ -48,13 +48,15 @@ export function newestTranscript(root) {
 
 // The session's tool calls in order, each with its result text, whether a result was recorded and
 // whether it is an error,
-// the time it was made (whole epoch milliseconds, or null when the row has no readable timestamp)
+// the time it was made and the time its result was recorded (`at` and `doneAt`, whole epoch
+// milliseconds, or null when the row has no readable timestamp)
 // and the id of the model response that made it. A helper's transcript holds only side-chain rows,
 // so `helper` keeps them. Calls come only from assistant rows and results only from user rows:
 // other rows, such as a later copy of a request, can repeat a result blanked to a placeholder.
 function calls(transcript, { helper = false } = {}) {
   const seq = [];
   const results = new Map();
+  const resultTimes = new Map();
   const failed = new Set();
   // Most transcripts never call FindWright; one scan of the bytes skips parsing them.
   if (!fileIncludes(transcript, "mcp__findwright__")) return seq;
@@ -63,23 +65,25 @@ function calls(transcript, { helper = false } = {}) {
     let row;
     try { row = JSON.parse(line); } catch { continue; }
     if (row.isSidechain && !helper) continue;
+    const at = Math.floor(Date.parse(row.timestamp));
+    const time = Number.isSafeInteger(at) ? at : null;
     for (const part of row.message?.content ?? []) {
       if (part?.type === "tool_use" && row.type === "assistant") {
-        const at = Math.floor(Date.parse(row.timestamp));
         seq.push({
-          id: part.id, name: part.name, input: part.input ?? {},
-          at: Number.isSafeInteger(at) ? at : null, response: row.message.id ?? null,
+          id: part.id, name: part.name, input: part.input ?? {}, at: time, response: row.message.id ?? null,
         });
       }
       if (part?.type === "tool_result" && row.type === "user") {
         const c = part.content;
         results.set(part.tool_use_id, Array.isArray(c) ? c.map((x) => x.text ?? "").join("\n") : String(c ?? ""));
+        resultTimes.set(part.tool_use_id, time);
         if (part.is_error) failed.add(part.tool_use_id);
       }
     }
   }
   return seq.map((c) => ({
     ...c, result: results.get(c.id) ?? "", answered: results.has(c.id), failed: failed.has(c.id),
+    doneAt: resultTimes.get(c.id) ?? null,
   }));
 }
 
@@ -157,42 +161,75 @@ function wholeFileLines(open) {
   return lines.length > 0 && lines.length < READ_LINES ? lines : null;
 }
 
-// The file's lines as the index reads it now, or null when it is gone, too large or binary.
-function linesOnDisk(root, path) {
+// The tools that change a file in place; only an Edit or a MultiEdit says how.
+const CHANGE_TOOLS = { Edit: "file_path", MultiEdit: "file_path", Write: "file_path", NotebookEdit: "notebook_path" };
+
+// Each file's changes by the session, by its open key, in order: `{ index, edits }`, with `edits`
+// the replacements of an Edit or MultiEdit, or null for a change no undo can reverse, such as a
+// Write, or an edit whose result was never recorded and so may or may not have been made.
+// An edit that failed changed nothing.
+function changesByFile(root, sessionCalls) {
+  const changes = new Map();
+  sessionCalls.forEach((call, index) => {
+    const file = call.input[CHANGE_TOOLS[call.name]];
+    if (typeof file !== "string" || !file || call.failed) return;
+    const edits = call.name === "Edit" ? [call.input] : call.name === "MultiEdit" ? call.input.edits : null;
+    const key = openKey(root, file);
+    changes.set(key, [...(changes.get(key) ?? []),
+      { index, edits: call.answered && Array.isArray(edits) ? edits : null }]);
+  });
+  return changes;
+}
+
+// The text before `changes` ran, undone newest first the way an undo log unwinds, with every line
+// ending as a bare LF; null when one cannot be undone exactly: a change of unknown shape, an edit
+// that replaced every copy or removed its text, or a new text the file does not hold exactly once.
+function undoChanges(text, changes) {
+  const lf = (value) => value.replaceAll("\r\n", "\n");
+  let before = lf(text);
+  for (const { edits } of [...changes].reverse()) {
+    if (!edits) return null;
+    for (const edit of [...edits].reverse()) {
+      if (typeof edit?.old_string !== "string" || typeof edit.new_string !== "string") return null;
+      const [old, now] = [lf(edit.old_string), lf(edit.new_string)];
+      const at = before.indexOf(now);
+      if (edit.replace_all === true || !now || at < 0 || before.includes(now, at + 1)) return null;
+      before = before.slice(0, at) + old + before.slice(at + now.length);
+    }
+  }
+  return before;
+}
+
+// The opened file's lines as the session found it on opening it: the file as the index reads it
+// now, with the session's changes after the open undone. Null when that cannot be told for sure:
+// the file is not a regular file inside the folder it was placed in (a symlink can point anywhere,
+// and a pipe never ends), something changed it after the session's last recorded moment
+// (`endedAt`), or a change cannot be undone.
+function linesAtOpen(place, later, endedAt) {
+  if (endedAt === null || !realInside(place.root, place.path)) return null;
   try {
-    const text = readText(root, path, statSync(join(root, path)).size);
-    return text === null ? null : text.split(/\r?\n/);
+    const stat = lstatSync(join(place.root, place.path));
+    if (!stat.isFile() || stat.mtimeMs > endedAt) return null;
+    const text = readText(place.root, place.path, stat.size);
+    const before = text === null ? null : undoChanges(text, later);
+    return before === null ? null : before.split("\n");
   } catch {
     return null;
   }
 }
 
-// The lines each file lost to the session's edits, by its open key, whenever in the session they
-// ran: a file that held the searched text until an edit took it out still held it.
-function editedAway(root, sessionCalls) {
-  const removed = new Map();
-  for (const call of sessionCalls) {
-    if (call.name !== "Edit" && call.name !== "MultiEdit") continue;
-    const file = call.input.file_path;
-    if (typeof file !== "string" || !file) continue;
-    const edits = call.name === "Edit" ? [call.input] : call.input.edits;
-    const lines = (Array.isArray(edits) ? edits : []).map((edit) => edit?.old_string)
-      .filter((old) => typeof old === "string").flatMap((old) => old.split(/\r?\n/));
-    const key = openKey(root, file);
-    removed.set(key, [...(removed.get(key) ?? []), ...lines]);
-  }
-  return removed;
+// The latest moment the transcript records, when its last call was made or answered; null when no
+// row has a readable time.
+function lastMoment(sessionCalls) {
+  const times = sessionCalls.flatMap((call) => [call.at, call.doneAt]).filter((time) => time !== null);
+  return times.length ? times.reduce((latest, time) => Math.max(latest, time)) : null;
 }
 
-// Every line the opened file is known to have held: the session's read of the whole file, the
-// file as the index reads it now, and what the session's edits took out of it. Null when neither
-// the read nor the file itself can say, since edits alone show only part of a file.
-function knownLines(open, place, removed) {
-  const sources = [wholeFileLines(open), linesOnDisk(place.root, place.path)];
-  if (sources.every((lines) => lines === null)) return null;
-  const editedOut = removed.get(openKey(place.root, place.path)) ?? [];
-  return [...sources.flatMap((lines) => lines ?? []), ...editedOut];
-}
+// Every line the opened file held when the session opened it: the session's read of the whole
+// file, which is the file at that moment, or else the file as the session found it (linesAtOpen).
+// Null when neither can say.
+const knownLines = (open, place, later, endedAt) =>
+  wholeFileLines(open) ?? linesAtOpen(place, later, endedAt);
 
 // How long the patterns of one search may take on the opened file's path and lines.
 const MATCH_MS = 200;
@@ -213,20 +250,25 @@ function mayMatch(search, lines) {
 
 // Whether one search shows it was not looking for `wanted`. A complete regex answer does when its
 // globs left the file out, since the session chose to look elsewhere, or when no pattern matches
-// the path or any line the file is known to have held (`knownLines`), so the file holds none of the
-// text. A file that holds it was missed by the answer, and anything else shows nothing.
+// the path or any line the file is known to have held (`fileLines()`, the `knownLines`), so the file
+// holds none of the text. A file that holds it was missed by the answer, and anything else shows
+// nothing.
 function rulesOut(search, wanted, fileLines) {
   if (!isCompleteRegexAnswer(search)) return false;
   if (!covers(search, wanted)) return true;
-  return fileLines !== null && !mayMatch(search, [wanted]) && !mayMatch(search, fileLines);
+  if (mayMatch(search, [wanted])) return false;
+  const lines = fileLines();
+  return lines !== null && !mayMatch(search, lines);
 }
 
 // Whether the run was a lookup of the file `open` opened: a `find` asks where something is, so the
 // next open is what it looked for, and so does any run that named the file or that not every
-// search rules out.
+// search rules out. `fileLines` gives the file's known lines, read only when a search needs them.
 function lookedFor(run, wanted, fileLines) {
   if (run.some((search) => answered(search.result).has(wanted))) return true;
-  return !run.every((search) => rulesOut(search, wanted, fileLines));
+  let known;
+  const once = () => (known === undefined ? (known = fileLines()) : known);
+  return !run.every((search) => rulesOut(search, wanted, once));
 }
 
 // One lookup: the run of searches that ended in the first open of `wanted`, scored once by one
@@ -265,8 +307,9 @@ export function scoredSearches(transcript, root, { helper = false } = {}) {
   let run = [];
   let callsSinceSearch = 0;
   const sessionCalls = calls(transcript, { helper });
-  const removed = editedAway(root, sessionCalls);
-  for (const call of sessionCalls) {
+  const changes = changesByFile(root, sessionCalls);
+  const endedAt = lastMoment(sessionCalls);
+  for (const [index, call] of sessionCalls.entries()) {
     // Every call, a search included, past WINDOW calls after the run's last search ends the run.
     if (run.length && ++callsSinceSearch > WINDOW) run = [];
     if (SEARCH_TOOL.test(call.name)) {
@@ -283,7 +326,10 @@ export function scoredSearches(transcript, root, { helper = false } = {}) {
     // An open where none of the run's searches ran leaves the run to the open it was looking for.
     const place = placeOfOpen(run, root, input);
     if (!place?.searches.length || !isFirstOpen) continue;
-    if (lookedFor(place.searches, place.path, knownLines(call, place, removed))) {
+    // An edit as the first open changed the file too, so the file the session found is from before it.
+    const later = (changes.get(openKey(place.root, place.path)) ?? [])
+      .filter((change) => change.index >= index);
+    if (lookedFor(place.searches, place.path, () => knownLines(call, place, later, endedAt))) {
       const lookup = scoreRun(place.searches, place.path, call);
       out.push(place.root === root ? lookup : { ...lookup, repo: place.root });
     }
