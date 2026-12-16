@@ -1,16 +1,19 @@
 import { after, afterEach, before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import {
   mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   failureToReport, KINDS, LEFT_OUT, MAX_LABEL_LENGTH, send, setProject, setShare, status,
 } from "../src/counts.mjs";
 import { checkSend, KINDS as COUNTER_KINDS } from "../counter/src/rules.js";
 
+const CLI = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
 const HOUR = 60 * 60 * 1000;
 const NOW = Date.now();
 const ENV_KEYS = ["FINDWRIGHT_HOME", "FINDWRIGHT_TRANSCRIPTS", "FINDWRIGHT_COUNTER_URL"];
@@ -149,6 +152,41 @@ test("a label is refused unless it is 1 to the limit's characters on one line", 
     assert.equal(!result.error, accepted, name);
     assert.equal(status(ctx.repo).label, accepted ? label : null, name);
   }
+});
+
+// Runs `findwright counts` in the case's repo, under the case's home.
+function cliCounts(...args) {
+  const run = spawnSync(process.execPath, [CLI, "counts", ...args],
+    { cwd: ctx.repo, env: process.env, encoding: "utf8" });
+  return { code: run.status, json: JSON.parse(run.stdout) };
+}
+
+test("the CLI saves a label as written, from a file or one argument, and refuses what it does not take", () => {
+  execFileSync("git", ["init", "-q"], { cwd: ctx.repo });
+  const words = "a `make` wrapper for $HOME's \"build\" $(whoami)";
+  const file = join(ctx.repo, "..", "label.txt");
+  const byteOrderMark = String.fromCodePoint(0xfeff);
+  writeFileSync(file, `${byteOrderMark}${words}\r\n`);
+  const latin1 = join(ctx.repo, "..", "latin1.txt");
+  writeFileSync(latin1, Buffer.from("caf\xe9 tools", "latin1"));
+  assert.deepEqual(cliCounts("project", "game", "one argument").json, { kind: "game", label: "one argument" });
+  assert.deepEqual(cliCounts("project", "research", "--label-file", file).json,
+    { kind: "research", label: words });
+  const refused = [
+    ["a label as bare words", ["project", "game", "my", "words"], /^usage:/],
+    ["the flag with no file", ["project", "game", "--label-file"], /^usage:/],
+    ["a word after the file", ["project", "game", "--label-file", file, "more"], /^usage:/],
+    ["a word after send", ["send", "now"], /^usage:/],
+    ["a file that is not there", ["project", "game", "--label-file", `${file}.missing`], /label file/],
+    ["a file that is not UTF-8", ["project", "game", "--label-file", latin1], /label file as UTF-8/],
+  ];
+  for (const [name, args, message] of refused) {
+    const result = cliCounts(...args);
+    assert.equal(result.code, 1, name);
+    assert.match(result.json.error, message, name);
+  }
+  assert.deepEqual(cliCounts("status").json,
+    { share: false, asked: false, kind: "research", label: words }, "a refused call changes nothing");
 });
 
 test("one send sums the searches older than an hour and covers the span up to then", async () => {
