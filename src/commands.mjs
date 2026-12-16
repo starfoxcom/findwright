@@ -55,18 +55,18 @@ function printHome(action) {
   process.exitCode = ok ? 0 : 1;
 }
 
-async function countsAction(action, value) {
+async function countsAction(action, value, label) {
   if (action === "status") return status(gitRoot());
   if (action === "share" && (value === "on" || value === "off")) return setShare(value === "on");
   const root = gitRoot();
   if (!root) return { error: "counts project and send work inside a git repository" };
-  if (action === "project") return setProject(root, value);
+  if (action === "project") return setProject(root, value, label ?? null);
   if (action === "send") return send(root);
-  return { error: "usage: findwright counts status | share on|off | project <kind> | send" };
+  return { error: "usage: findwright counts status | share on|off | project <kind> [label] | send" };
 }
 
-async function printCounts([action, value]) {
-  const result = await countsAction(action, value);
+async function printCounts([action, value, label]) {
+  const result = await countsAction(action, value, label);
   console.log(JSON.stringify(result));
   if (result.error) process.exitCode = 1;
 }

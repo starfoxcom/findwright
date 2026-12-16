@@ -8,6 +8,11 @@ export const KINDS = Object.freeze([
   "developer-tool",
   "mobile-app",
   "website",
+  "mod",
+  "desktop-app",
+  "data-ml",
+  "embedded",
+  "research",
   "other",
 ]);
 
