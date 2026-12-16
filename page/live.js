@@ -14,6 +14,11 @@ const KIND_NAMES = {
   "developer-tool": "Developer tool",
   "mobile-app": "Mobile app",
   "website": "Website",
+  "mod": "Mod or add-on",
+  "desktop-app": "Desktop app",
+  "data-ml": "Data or ML project",
+  "embedded": "Embedded project",
+  "research": "Research project",
   "other": "Other project",
 };
 
