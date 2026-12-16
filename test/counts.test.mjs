@@ -161,19 +161,24 @@ function cliCounts(...args) {
   return { code: run.status, json: JSON.parse(run.stdout) };
 }
 
-test("the CLI saves a label file's words as written and refuses arguments it does not take", () => {
+test("the CLI saves a label as written, from a file or one argument, and refuses what it does not take", () => {
   execFileSync("git", ["init", "-q"], { cwd: ctx.repo });
   const words = "a `make` wrapper for $HOME's \"build\" $(whoami)";
   const file = join(ctx.repo, "..", "label.txt");
-  writeFileSync(file, `﻿${words}\n`);
+  const byteOrderMark = String.fromCodePoint(0xfeff);
+  writeFileSync(file, `${byteOrderMark}${words}\r\n`);
+  const latin1 = join(ctx.repo, "..", "latin1.txt");
+  writeFileSync(latin1, Buffer.from("caf\xe9 tools", "latin1"));
+  assert.deepEqual(cliCounts("project", "game", "one argument").json, { kind: "game", label: "one argument" });
   assert.deepEqual(cliCounts("project", "research", "--label-file", file).json,
     { kind: "research", label: words });
   const refused = [
-    ["a label as bare words", ["project", "research", "my", "words"], /^usage:/],
-    ["the flag with no file", ["project", "research", "--label-file"], /^usage:/],
-    ["a word after the file", ["project", "research", "--label-file", file, "more"], /^usage:/],
+    ["a label as bare words", ["project", "game", "my", "words"], /^usage:/],
+    ["the flag with no file", ["project", "game", "--label-file"], /^usage:/],
+    ["a word after the file", ["project", "game", "--label-file", file, "more"], /^usage:/],
     ["a word after send", ["send", "now"], /^usage:/],
     ["a file that is not there", ["project", "game", "--label-file", `${file}.missing`], /label file/],
+    ["a file that is not UTF-8", ["project", "game", "--label-file", latin1], /label file as UTF-8/],
   ];
   for (const [name, args, message] of refused) {
     const result = cliCounts(...args);

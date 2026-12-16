@@ -56,17 +56,21 @@ function printHome(action) {
 }
 
 const COUNTS_USAGE =
-  "usage: findwright counts status | share on|off | project <kind> [--label-file <path>] | send";
+  "usage: findwright counts status | share on|off | project <kind> [<label> | --label-file <path>] | send";
 
-// The label comes from a file the agent writes with its file tool, so the person's words never
-// pass through a shell. A byte-order mark a Windows editor puts first is not part of the label.
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
+
+// The label is one argument, or the text of a file the agent writes with its file tool, which
+// keeps the person's words away from any shell. A file that is not UTF-8 is refused, never
+// saved with replacement characters.
 function labelFrom(extra) {
   if (extra.length === 0) return { label: null };
+  if (extra.length === 1 && extra[0] !== "--label-file") return { label: extra[0] };
   if (extra.length !== 2 || extra[0] !== "--label-file") return { error: COUNTS_USAGE };
   try {
-    return { label: readFileSync(extra[1], "utf8").replace(/^﻿/, "") };
+    return { label: strictUtf8.decode(readFileSync(extra[1])) };
   } catch (err) {
-    return { error: `cannot read the label file: ${err.message}` };
+    return { error: `cannot read the label file as UTF-8 text: ${err.message}` };
   }
 }
 
