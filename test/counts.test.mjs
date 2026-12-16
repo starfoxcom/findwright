@@ -6,8 +6,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { failureToReport, LEFT_OUT, send, setProject, setShare, status } from "../src/counts.mjs";
-import { checkSend } from "../counter/src/rules.js";
+import {
+  failureToReport, KINDS, LEFT_OUT, MAX_LABEL_LENGTH, send, setProject, setShare, status,
+} from "../src/counts.mjs";
+import { checkSend, KINDS as COUNTER_KINDS } from "../counter/src/rules.js";
 
 const HOUR = 60 * 60 * 1000;
 const NOW = Date.now();
@@ -106,13 +108,47 @@ test("nothing is sent while sharing is off, the kind is missing or the kind is n
   setShare(true);
   assert.deepEqual(setProject(ctx.repo, LEFT_OUT), { kind: LEFT_OUT });
   assert.equal((await send(ctx.repo, { now: NOW })).sent, false);
-  assert.deepEqual(status(ctx.repo), { share: true, asked: true, kind: LEFT_OUT });
+  assert.deepEqual(status(ctx.repo), { share: true, asked: true, kind: LEFT_OUT, label: null });
   assert.deepEqual(received, []);
 });
 
 test("a kind outside the list is refused and stored nowhere", () => {
   assert.ok(setProject(ctx.repo, "spaceship").error);
   assert.equal(status(ctx.repo).kind, null);
+});
+
+test("every kind a person can pick is one the counter accepts, and no other", () => {
+  assert.deepEqual([...KINDS].sort(), [...COUNTER_KINDS].sort());
+});
+
+test("a typed label stays on this computer: shown by status, never sent, cleared by a new kind", async () => {
+  writeSession("only", [hitSearch], 2 * HOUR);
+  setShare(true);
+  assert.deepEqual(setProject(ctx.repo, "research", "  my secret game's renderer  "),
+    { kind: "research", label: "my secret game's renderer" });
+  assert.equal(status(ctx.repo).label, "my secret game's renderer");
+  assert.equal((await send(ctx.repo, { now: NOW })).sent, true);
+  assert.equal(received.length, 1);
+  assert.ok(!JSON.stringify(received[0]).includes("secret"));
+  assert.deepEqual(setProject(ctx.repo, "game"), { kind: "game" });
+  assert.equal(status(ctx.repo).label, null);
+});
+
+test("a label is refused unless it is 1 to the limit's characters on one line", () => {
+  const cases = [
+    ["empty", "", false],
+    ["only spaces", "   ", false],
+    ["at the limit", "x".repeat(MAX_LABEL_LENGTH), true],
+    ["one past the limit", "x".repeat(MAX_LABEL_LENGTH + 1), false],
+    ["a line break", "two\nlines", false],
+    ["a tab", "a\tb", false],
+  ];
+  for (const [name, label, accepted] of cases) {
+    setProject(ctx.repo, "other");
+    const result = setProject(ctx.repo, "other", label);
+    assert.equal(!result.error, accepted, name);
+    assert.equal(status(ctx.repo).label, accepted ? label : null, name);
+  }
 });
 
 test("one send sums the searches older than an hour and covers the span up to then", async () => {
@@ -230,7 +266,7 @@ test("a damaged counts.json reads as empty state", async () => {
   writeSession("only", [hitSearch], 2 * HOUR);
   mkdirSync(ctx.home, { recursive: true });
   writeFileSync(stateFile(), "{ not json");
-  assert.deepEqual(status(ctx.repo), { share: false, asked: false, kind: null });
+  assert.deepEqual(status(ctx.repo), { share: false, asked: false, kind: null, label: null });
   assert.equal((await send(ctx.repo, { now: NOW })).reason, "sharing is off");
 });
 

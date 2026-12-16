@@ -95,9 +95,29 @@ Save the answer with `node "<helper>/src/cli.mjs" counts share on` (or `share of
 
 Then, inside a git repo, when sharing is on and `counts status` run from the repo root prints `"kind": null`, ask:
 
-- **What kind of project is this?** The page lists the top projects by kind only. Game, business app, developer tool, mobile app, website, other, or "leave this project out".
+- **What kind of project is this?** The page lists the top projects by kind only. Offer the kinds below, other, and "leave this project out".
 
-Save it from the repo root with `node "<helper>/src/cli.mjs" counts project <kind>`, the kind written `game`, `business-app`, `developer-tool`, `mobile-app`, `website` or `other`, or `none` to leave it out, which is remembered so no later run asks again. The counts cover the project's past sessions too, sent oldest first in daily batches.
+| Kind | Written | Fits |
+|---|---|---|
+| Game | `game` | a game of its own |
+| Business app | `business-app` | software a business runs on: a back office, a store, a SaaS product |
+| Developer tool | `developer-tool` | a library, framework, command-line tool or editor plugin for developers |
+| Mobile app | `mobile-app` | an app for phones or tablets |
+| Website | `website` | a site or web front end |
+| Mod or add-on | `mod` | a mod, plugin or add-on for an existing game or app |
+| Desktop app | `desktop-app` | an app people install on a computer |
+| Data or ML project | `data-ml` | data pipelines, analysis, notebooks or model training |
+| Embedded project | `embedded` | firmware or software for hardware devices |
+| Research project | `research` | reverse engineering, experiments or academic work |
+| Other | `other` | none of the above |
+
+When the answer is other, or a kind of their own typed in place of a listed one, do not save yet:
+
+1. Read the project to see what it is: the README, the manifests (`package.json`, `pyproject.toml`, `Cargo.toml`, a `.csproj` and the like), the top folders and what the build produces.
+2. Ask again with the two or three listed kinds that fit best, each with one line on what in the project points to it, then "none of these fits".
+3. When none fits, ask them to describe the project in a few words. Suggest the listed kind closest to their words, with the reason, or other when none comes close, and ask them to confirm it. Their words are saved as the project's label: it stays in `counts.json` on this computer and is never sent, since free text on the public page could name the project or its owner.
+
+Save it from the repo root with `node "<helper>/src/cli.mjs" counts project <kind>`, or `node "<helper>/src/cli.mjs" counts project <kind> "<their words>"` when step 3 ran, the kind written as in the table, or `none` to leave it out, which is remembered so no later run asks again. The counts cover the project's past sessions too, sent oldest first in daily batches.
 
 ## 10. Updates
 

@@ -11,10 +11,15 @@ import { sessionSearches, transcriptsOf } from "./hits.mjs";
 import { findwrightHome } from "./paths.mjs";
 import { isObject } from "./store.mjs";
 
-/** The project kinds a person can pick. */
-const KINDS = ["game", "business-app", "developer-tool", "mobile-app", "website", "other"];
+/** The project kinds a person can pick; the counter accepts the same list and nothing else. */
+export const KINDS = Object.freeze([
+  "game", "business-app", "developer-tool", "mobile-app", "website",
+  "mod", "desktop-app", "data-ml", "embedded", "research", "other",
+]);
 /** The kind that keeps a project out of the counts. */
 export const LEFT_OUT = "none";
+/** The longest description a person may type for their project, kept on this computer only. */
+export const MAX_LABEL_LENGTH = 80;
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -80,11 +85,11 @@ function renameOver(temp, file) {
 
 const projectOf = (state, root) => state.projects[projectKey(root)];
 
-/** The sharing setting, and the kind of `root`'s project when `root` is given. */
+/** The sharing setting, and the kind and local label of `root`'s project when `root` is given. */
 export function status(root = null) {
   const state = readState();
   const project = root ? projectOf(state, root) : undefined;
-  return { share: state.share, asked: state.asked, kind: project?.kind ?? null };
+  return { share: state.share, asked: state.asked, kind: project?.kind ?? null, label: project?.label ?? null };
 }
 
 /** Turns sharing on or off. Setting it also marks the question as asked. */
@@ -96,22 +101,41 @@ export function setShare(on) {
   return { share: state.share, asked: true };
 }
 
+// The trimmed label, or an error when it is empty, too long or holds control characters.
+function checkLabel(label) {
+  const trimmed = label.trim();
+  if (trimmed === "" || trimmed.length > MAX_LABEL_LENGTH || /\p{Cc}/u.test(trimmed)) {
+    return { error: `the label must be 1 to ${MAX_LABEL_LENGTH} characters on one line` };
+  }
+  return { label: trimmed };
+}
+
 /**
- * Sets the kind of `root`'s project, or LEFT_OUT. The first call also makes the project's
- * random id, which is what the counter sees instead of the path.
+ * Sets the kind of `root`'s project, or LEFT_OUT, and the person's own words for it when
+ * `label` is given. The label stays in the local state and is never sent; setting a kind
+ * without one clears it. The first call also makes the project's random id, which is what
+ * the counter sees instead of the path.
+ *
+ * ```js
+ * setProject(root, "research", "reverse engineering of a game's renderer");
+ * ```
  */
-export function setProject(root, kind) {
+export function setProject(root, kind, label = null) {
   if (kind !== LEFT_OUT && !KINDS.includes(kind)) {
     return { error: `kind must be one of ${[...KINDS, LEFT_OUT].join(", ")}` };
   }
+  const checked = label === null ? { label: null } : checkLabel(label);
+  if (checked.error) return checked;
   const state = readState();
   const key = projectKey(root);
   const project = state.projects[key] ?? {};
   project.id ??= randomBytes(16).toString("hex");
   project.kind = kind;
+  if (checked.label === null) delete project.label;
+  else project.label = checked.label;
   state.projects[key] = project;
   writeState(state);
-  return { kind };
+  return checked.label === null ? { kind } : { kind, label: checked.label };
 }
 
 // Every scored search of the project's sessions and their helper sessions made in [from, to),
