@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.1] - 2026-12-16
+
+### Fixed
+
+- **A project's own description for the usage counts no longer passes through a shell.** Setup now writes the words you give when no listed kind fits to a file and saves them with `findwright counts project <kind> --label-file <path>`, so backticks, `$` and quotes in them are kept as written instead of being run or rewritten by the shell. A file that is not UTF-8 text is refused instead of being saved with broken letters. The one-argument form, `counts project <kind> "<label>"`, still works, but a label given as several loose words, or any other argument a `counts` command does not take, now stops with the usage line instead of being dropped ([#313](https://github.com/starfoxcom/findwright/issues/313)).
+
 ## [2.12.0] - 2026-12-16
 
 ### Added
