@@ -47,7 +47,7 @@ findwright coverage                        # files per type, and files with no s
 findwright refresh                         # bring the index level with the working tree
 findwright try <rules.json>                # what draft rules would name, without saving them
 findwright repos [add|remove <folder>]     # the other repos a search may name
-findwright counts status|share on|share off|project <kind> [label]|send   # the opt-in usage counts
+findwright counts status|share on|share off|project <kind> [--label-file <path>]|send   # the opt-in usage counts
 findwright follow [--plugin <folder>]      # install the helper release the plugin pins, then its model
 findwright home auto-update on|off         # Claude Code's auto-update for the wrights marketplace
 findwright home install-guidance|remove-guidance   # the agent guidance in Claude Code's rules

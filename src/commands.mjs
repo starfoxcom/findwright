@@ -55,18 +55,36 @@ function printHome(action) {
   process.exitCode = ok ? 0 : 1;
 }
 
-async function countsAction(action, value, label) {
-  if (action === "status") return status(gitRoot());
-  if (action === "share" && (value === "on" || value === "off")) return setShare(value === "on");
-  const root = gitRoot();
-  if (!root) return { error: "counts project and send work inside a git repository" };
-  if (action === "project") return setProject(root, value, label ?? null);
-  if (action === "send") return send(root);
-  return { error: "usage: findwright counts status | share on|off | project <kind> [label] | send" };
+const COUNTS_USAGE =
+  "usage: findwright counts status | share on|off | project <kind> [--label-file <path>] | send";
+
+// The label comes from a file the agent writes with its file tool, so the person's words never
+// pass through a shell. A byte-order mark a Windows editor puts first is not part of the label.
+function labelFrom(extra) {
+  if (extra.length === 0) return { label: null };
+  if (extra.length !== 2 || extra[0] !== "--label-file") return { error: COUNTS_USAGE };
+  try {
+    return { label: readFileSync(extra[1], "utf8").replace(/^﻿/, "") };
+  } catch (err) {
+    return { error: `cannot read the label file: ${err.message}` };
+  }
 }
 
-async function printCounts([action, value, label]) {
-  const result = await countsAction(action, value, label);
+async function countsAction([action, value, ...extra]) {
+  if (action === "status" && value === undefined) return status(gitRoot());
+  if (action === "share" && (value === "on" || value === "off") && extra.length === 0) {
+    return setShare(value === "on");
+  }
+  if (action !== "project" && !(action === "send" && value === undefined)) return { error: COUNTS_USAGE };
+  const root = gitRoot();
+  if (!root) return { error: "counts project and send work inside a git repository" };
+  if (action === "send") return send(root);
+  const label = labelFrom(extra);
+  return label.error ? label : setProject(root, value, label.label);
+}
+
+async function printCounts(args) {
+  const result = await countsAction(args);
   console.log(JSON.stringify(result));
   if (result.error) process.exitCode = 1;
 }
