@@ -197,6 +197,15 @@ test("only the first open of a file that already exists scores a search", () => 
   rmSync(root, { recursive: true, force: true });
 });
 
+test("an open written as a Git Bash path scores its search", { skip: process.platform !== "win32" }, () => {
+  const root = repoFittedAt(new Date());
+  const drivePath = root.replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`);
+  const gitBash = `${drivePath}/a.mjs`.replaceAll("\\", "/");
+  const steps = [["1", "mcp__findwright__find", { query: "q" }, "a.mjs\n"], ["2", "Read", { file_path: gitBash }]];
+  assert.deepEqual(scoredOf(root, steps), [{ hit: true, wanted: "a.mjs" }]);
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("back-to-back searches score once, a hit when any of them named the file", () => {
   const root = repoFittedAt(new Date());
   const read = (id) => [id, "Read", { file_path: join(root, "a.mjs") }];

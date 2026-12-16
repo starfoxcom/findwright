@@ -92,6 +92,15 @@ test("a session whose only searches ran in its helpers still counts toward later
   rmSync(root, { recursive: true, force: true });
 });
 
+test("a session's hit rate counts the lookups of its helpers", () => {
+  const root = repo();
+  const file = session(root, "now", [find("r1", opus, "src/b.mjs"), read("r2", opus, "src/c.mjs")],
+    [find("h1", haiku, "src/a.mjs"), read("h2", haiku, "src/a.mjs")]);
+  const { rate, scored } = recordSession(root, { transcript: file });
+  assert.deepEqual([rate, scored], [50, 2], "the session's miss and its helper's hit");
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("odd token counts in a transcript never make the saving infinite or not a number", () => {
   const root = repo();
   const odd = [

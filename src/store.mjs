@@ -434,40 +434,88 @@ export function refresh(db, root, config = readConfig(root)) {
   const indexedWith = storedExtraction(db);
   refuseNewerIndex(indexedWith);
   const sameExtraction = isBuiltWith(indexedWith, config.rules);
-  const known = new Map(db.prepare("SELECT path, size, mtime FROM files").all().map((r) => [r.path, r]));
+  const known = knownFiles(db);
   const seen = new Set();
   const changed = [];
   for (const path of listFiles(root, config)) {
-    let stat;
-    // Regular files only: a submodule, a nested repo or a symlink (which may point
-    // outside the repo) is listed by git but never read.
-    try { stat = lstatSync(join(root, path)); } catch { continue; }
-    if (!stat.isFile()) continue;
+    const stat = regularFile(root, path);
+    if (!stat) continue;
     seen.add(path);
-    const old = known.get(path);
-    if (!old || old.size !== stat.size || old.mtime !== stat.mtimeMs) changed.push({ path, stat });
+    if (isChanged(known.get(path), stat)) changed.push({ path, stat });
   }
   const removed = [...known.keys()].filter((path) => !seen.has(path));
   const result = { changed: changed.length, reindexed: 0, removed: removed.length, files: seen.size };
   repairOnce(db);
-  // A refresh that finds nothing new writes nothing, so it takes no write lock.
-  if (sameExtraction && !changed.length && !removed.length) {
+  const reindexed = writeChanges(db, root, config,
+    { indexedWith, changed, removed, extraction: sameExtraction ? null : extraction });
+  // Another process stored other settings since they were read above: start over from them.
+  if (reindexed === null) return refresh(db, root, config);
+  return { ...result, reindexed };
+}
+
+// Brings the index level with the working tree as refresh does, but only for `paths`: the paths a
+// watcher saw change since the last refresh, each mapped to whether it was created, deleted or
+// renamed. It checks only files the index already holds, spelled as the index spells them, since
+// those passed the listing's filters on the way in. Any other path (new, missing, a created or
+// renamed folder, a file that is no longer a regular file) runs the full refresh, so what the index
+// holds is always decided by one listing. A folder that only changed is skipped, since its files
+// report their own changes.
+export function refreshPaths(db, root, paths, config = readConfig(root)) {
+  const indexedWith = storedExtraction(db);
+  if (!isBuiltWith(indexedWith, config.rules)) return refresh(db, root, config);
+  const known = knownFiles(db);
+  const changed = [];
+  for (const [path, created] of paths) {
+    let stat;
+    try { stat = lstatSync(join(root, path)); } catch { return refresh(db, root, config); }
+    if (stat.isDirectory() && !created && !known.has(path)) continue;
+    if (!stat.isFile() || !known.has(path)) return refresh(db, root, config);
+    if (isChanged(known.get(path), stat)) changed.push({ path, stat });
+  }
+  repairOnce(db);
+  const written = writeChanges(db, root, config, { indexedWith, changed, removed: [], extraction: null });
+  if (written === null) return refresh(db, root, config);
+  return { changed: changed.length, reindexed: 0, removed: 0, files: known.size };
+}
+
+const knownFiles = (db) => new Map(db.prepare("SELECT path, size, mtime FROM files").all()
+  .map((row) => [row.path, row]));
+
+const isChanged = (old, stat) => !old || old.size !== stat.size || old.mtime !== stat.mtimeMs;
+
+// The file's stat when it is a regular file, or null. A submodule, a nested repo or a symlink
+// (which may point outside the repo) is listed by git but never read.
+function regularFile(root, path) {
+  try {
+    const stat = lstatSync(join(root, path));
+    return stat.isFile() ? stat : null;
+  } catch {
+    return null;
+  }
+}
+
+// Writes `changed` and `removed` into the index under the write lock, and with `extraction` set
+// indexes every other file again and stores it; returns how many others it indexed. Returns null,
+// writing nothing, when another process stored other settings than `indexedWith` first.
+// A refresh that finds nothing new writes nothing, so it takes no write lock.
+function writeChanges(db, root, config, { indexedWith, changed, removed, extraction }) {
+  if (!extraction && !changed.length && !removed.length) {
     wipeFreedText(db);
-    return result;
+    return 0;
   }
   db.exec("BEGIN IMMEDIATE");
-  // Another process stored other settings since they were read above: start over from them.
   if (storedExtraction(db) !== indexedWith) {
     db.exec("ROLLBACK");
-    return refresh(db, root, config);
+    return null;
   }
+  let reindexed = 0;
   try {
     settleDeletes(db);
     for (const path of removed) dropFile(db, path);
     for (const { path, stat } of changed) indexFile(db, root, path, stat, config);
     db.exec("INSERT OR REPLACE INTO settings VALUES ('purge-due', '1')");
-    if (!sameExtraction) {
-      result.reindexed = reindexOthers(db, root, new Set(changed.map((c) => c.path)), config);
+    if (extraction) {
+      reindexed = reindexOthers(db, root, new Set(changed.map((c) => c.path)), config);
       db.prepare("INSERT OR REPLACE INTO settings VALUES ('extraction', ?)").run(extraction);
     }
     db.exec("COMMIT");
@@ -476,7 +524,7 @@ export function refresh(db, root, config = readConfig(root)) {
     throw error;
   }
   wipeFreedText(db);
-  return result;
+  return reindexed;
 }
 
 // Indexes every file row not in `done` again; returns how many. A file no longer a regular file is dropped.

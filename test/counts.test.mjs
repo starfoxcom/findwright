@@ -76,17 +76,21 @@ const answerOf = (entry, i) => entry.answer.replaceAll(entry.opens, openedBy(ent
 
 // One search per entry: its answer, then a Read of the file it opens. The Read follows the
 // search directly, so every search is scored. Each search runs `entry.ageMs` (or `ageMs`) before NOW.
-function writeSession(name, entries, ageMs) {
+// With `helperOf`, it is a helper session that session started.
+function writeSession(name, entries, ageMs, { helperOf } = {}) {
+  const isSidechain = Boolean(helperOf);
   const rows = entries.flatMap((entry, i) => [
-    { type: "assistant", timestamp: new Date(NOW - (entry.ageMs ?? ageMs)).toISOString(),
+    { type: "assistant", isSidechain, timestamp: new Date(NOW - (entry.ageMs ?? ageMs)).toISOString(),
       message: { content: [{ type: "tool_use", id: `${name}-s${i}`,
         name: "mcp__findwright__find", input: { query: "where" } }] } },
-    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: `${name}-s${i}`,
+    { type: "user", isSidechain, message: { content: [{ type: "tool_result", tool_use_id: `${name}-s${i}`,
       content: answerOf(entry, i) }] } },
-    { type: "assistant", message: { content: [{ type: "tool_use", id: `${name}-r${i}`,
+    { type: "assistant", isSidechain, message: { content: [{ type: "tool_use", id: `${name}-r${i}`,
       name: "Read", input: { file_path: join(ctx.repo, openedBy(entry, i)) } }] } },
   ]);
-  const file = join(ctx.transcripts, `${name}.jsonl`);
+  const folder = helperOf ? join(ctx.transcripts, helperOf, "subagents") : ctx.transcripts;
+  mkdirSync(folder, { recursive: true });
+  const file = join(folder, `${name}.jsonl`);
   writeFileSync(file, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
   return file;
 }
@@ -131,6 +135,16 @@ test("one send sums the searches older than an hour and covers the span up to th
   }]);
   assert.equal(project.coveredTo, NOW - HOUR);
   assert.equal(project.lastTry, NOW);
+});
+
+test("a helper session's searches count with the session that started it", async () => {
+  writeSession("lead", [hitSearch], 2 * HOUR);
+  writeSession("agent-1", [missSearch], 2 * HOUR, { helperOf: "lead" });
+  setShare(true);
+  setProject(ctx.repo, "game");
+  await send(ctx.repo, { now: NOW });
+  assert.deepEqual(received.map(({ sessions, searches, hits }) => ({ sessions, searches, hits })),
+    [{ sessions: 1, searches: 2, hits: 1 }]);
 });
 
 test("a second try within 24 hours sends nothing, even with a new search", async () => {

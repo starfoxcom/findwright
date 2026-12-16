@@ -6,8 +6,10 @@ import { readFileSync, realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import {
-  checkOwnFolder, gitRoot, globFilter, hasRules, openIndex, readConfig, refresh, withTextIndexRepair,
+  checkOwnFolder, gitRoot, globFilter, hasRules, openIndex, readConfig, refresh, refreshPaths,
+  withTextIndexRepair,
 } from "./store.mjs";
+import { watchTree } from "./watch.mjs";
 import { DEFAULT_GOAL, fellShort, history, sinceFit } from "./hits.mjs";
 import { coverage, outline, PATH_ONLY_NOTE, search, symbols } from "./query.mjs";
 import { find } from "./find.mjs";
@@ -164,7 +166,7 @@ async function answer(message) {
     const { repo: repoName, ...toolArgs } = args;
     const target = repoName === undefined ? ownIndex() : catalogIndex(repoName);
     const result = await withTextIndexRepair(target.db, async () => {
-      refresh(target.db, target.root, readConfig(target.root));
+      await bringLevel(target);
       return TOOLS[name].run(toolArgs, target.db);
     });
     const where = target.name && `In ${target.name} at ${target.root}; its paths are relative to that folder.`;
@@ -175,12 +177,33 @@ async function answer(message) {
   throw new Error(`Unknown method ${method}`);
 }
 
-// The session's own repo, its index opened on the first tool call.
+// Brings the index level with the working tree: from the paths the watcher saw change when it can
+// vouch for them, otherwise by checking every file.
+async function bringLevel({ db: index, root: repoRoot, watcher }) {
+  const config = readConfig(repoRoot);
+  const plan = watcher ? await watcher.changes() : { full: true };
+  try {
+    if (plan.full) refresh(index, repoRoot, config);
+    else refreshPaths(index, repoRoot, plan.paths, config);
+  } catch (error) {
+    watcher?.reset();
+    throw error;
+  }
+}
+
+// The session's own repo, its index opened on the first tool call. Only this repo is watched: a
+// watch holds its folder open, and a catalogued repo is not the session's to hold.
+// FINDWRIGHT_DB keeps the index outside the repo, where the watcher's cookies cannot go.
+let watcher = null;
+
 function ownIndex() {
   if (!root) throw new Error("FindWright works inside a git repository; this folder is not in one.");
   sendCountsIfDue();
-  db ??= openIndex(root);
-  return { root, db };
+  if (!db) {
+    db = openIndex(root);
+    if (!process.env.FINDWRIGHT_DB) watcher = watchTree(root);
+  }
+  return { root, db, watcher };
 }
 
 // Each catalogued repo's own index, opened on its first search and kept open, so a search there

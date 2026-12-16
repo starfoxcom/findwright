@@ -87,8 +87,13 @@ function calls(transcript, { helper = false } = {}) {
 // absolute when it sits on another drive.
 const isInsideRepo = (rel) => !rel.startsWith("..") && !isAbsolute(rel);
 
+// Git Bash writes a Windows drive path as `/p/Repos/x`, and Claude Code's file tools take it.
+const GIT_BASH_DRIVE = /^\/([a-zA-Z])(?=\/)/;
+const driveForm = (path) => (process.platform === "win32"
+  ? path.replace(GIT_BASH_DRIVE, (_, drive) => `${drive.toUpperCase()}:`) : path);
+
 const relativeTo = (root, path) => {
-  const rel = relative(resolve(root), resolve(root, path)).replaceAll("\\", "/");
+  const rel = relative(resolve(root), resolve(root, driveForm(path))).replaceAll("\\", "/");
   return isInsideRepo(rel) ? rel : null;
 };
 
@@ -119,7 +124,7 @@ function placeOfOpen(run, root, input) {
 // The key a first open is known by: the file's absolute path, in one letter case on Windows,
 // whose paths ignore it.
 const openKey = (root, input) => {
-  const file = resolve(root, input);
+  const file = resolve(root, driveForm(input));
   return process.platform === "win32" ? file.toLowerCase() : file;
 };
 
@@ -375,6 +380,17 @@ function orElse(read, fallback) {
   }
 }
 
+/**
+ * The scored searches of a session and of the helper sessions it started, the session's own first.
+ * Each helper is scored on its own transcript, so a file it opens answers only its own searches.
+ * A helper transcript that cannot be read drops out, as it does from the saving.
+ */
+export function sessionSearches(transcript, root) {
+  const helpers = orElse(() => helperTranscripts(transcript), [])
+    .flatMap((file) => orElse(() => scoredSearches(file, root, { helper: true }), []));
+  return [...scoredSearches(transcript, root), ...helpers];
+}
+
 // The search groups of the helper sessions a session started, all added together.
 function helperGroups(transcript, root) {
   return mergeGroups(...orElse(() => helperTranscripts(transcript), []).map((file) => orElse(() =>
@@ -426,8 +442,7 @@ export function recordSession(root, { goal = DEFAULT_GOAL, transcript = newestTr
     return { error: error.message };
   }
   const session = transcript.replace(/^.*[\\/]/, "").replace(/\.jsonl$/, "");
-  const searches = scoredSearches(transcript, root);
-  const score = tally(searches);
+  const score = tally(sessionSearches(transcript, root));
   const past = history(root).filter((h) => h.session !== session);
   const now = new Date().toISOString();
   const entry = { session, date: now.slice(0, 10), at: now, ...score };
@@ -441,7 +456,7 @@ export function recordSession(root, { goal = DEFAULT_GOAL, transcript = newestTr
     scored: score.scored,
     goal,
     assess: fellShort(sinceFit(root, [...past, ...(score.scored ? [entry] : [])]), goal),
-    saved: savingOf(root, transcript, searches),
+    saved: savingOf(root, transcript, scoredSearches(transcript, root)),
   };
 }
 
