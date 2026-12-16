@@ -117,7 +117,7 @@ When the answer is other, or a kind of their own typed in place of a listed one,
 2. Ask again with the two or three listed kinds that fit best, each with one line on what in the project points to it, then "none of these fits".
 3. When none fits, ask them to describe the project in a few words. Suggest the listed kind closest to their words, with the reason, or other when none comes close, and ask them to confirm it. Their words are saved as the project's label: it stays in `counts.json` on this computer and is never sent, since free text on the public page could name the project or its owner.
 
-Save it from the repo root with `node "<helper>/src/cli.mjs" counts project <kind>`, or `node "<helper>/src/cli.mjs" counts project <kind> "<their words>"` when step 3 ran, the kind written as in the table, or `none` to leave it out, which is remembered so no later run asks again. The counts cover the project's past sessions too, sent oldest first in daily batches.
+Save it from the repo root with `node "<helper>/src/cli.mjs" counts project <kind>`, the kind written as in the table, or `none` to leave it out, which is remembered so no later run asks again. When step 3 ran, first write their words to a file in the session's scratch folder with your file-writing tool, never with a shell command, since a shell runs or rewrites backticks, `$` and quotes in them, then add `--label-file <that file>` to the same command. The counts cover the project's past sessions too, sent oldest first in daily batches.
 
 ## 10. Updates
 
