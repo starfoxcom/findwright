@@ -1,0 +1,3 @@
+### Added
+
+- **The usage counts offer five more project kinds, and picking "other" leads to a closer one.** Besides game, business app, developer tool, mobile app and website, a project can now be a mod or add-on, a desktop app, a data or ML project, an embedded project or a research project. When you pick other, setup reads the project and suggests the two or three kinds that fit it best, each with its reason. When none fits, you describe the project in a few words and setup suggests the closest kind. Your words stay in `counts.json` on your computer and are never sent, since the public page shows projects by kind alone. `findwright counts project <kind> [label]` saves both ([#305](https://github.com/starfoxcom/findwright/issues/305)).
