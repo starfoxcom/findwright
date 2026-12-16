@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.11.0] - 2026-12-15
+
+### Changed
+
+- **Searches in a session answer faster on Windows, since the server no longer checks every file before each one.** The server now watches the repo for changes and, before a search, re-reads just the indexed files that changed, instead of asking git for the whole file list and checking each file. On a project of 2,767 files a search with nothing changed goes from about 110 ms to 45 to 52 ms, and one right after an edit from about 160 ms to 95 ms. Every change saved before a search is still in its answer. A file that another program is still writing and has not closed can take until the next full check to show up, since Windows reports such a write only once it reaches the disk. Whenever a change could alter which files the index holds, or the watcher cannot vouch for what it saw, the server checks every file as before: when a file or folder is created, deleted or renamed, at the first search, after a change to `.gitignore`, `.gitattributes` or the config, after more than 256 changes at once, and at least every 5 minutes. On Linux and macOS it always checks every file: watching a whole repo on Linux runs into the system's limit on watched folders, and on macOS Node drops some change events without reporting them ([#296](https://github.com/starfoxcom/findwright/issues/296)).
+
+### Fixed
+
+- **On Windows, a file opened by its Git Bash path (`/p/Repos/x/a.js`) now counts as opened in the repo.** Claude Code's file tools take such a path, but the hit rate read it as a folder on the current drive, outside the repo, so it dropped the open and every search before it went unscored ([#300](https://github.com/starfoxcom/findwright/issues/300)).
+- **The hit rate counts the searches of the helper sessions a session starts.** The rate recorded at a session's close, and the usage counts it sends, came from the main session's own searches alone, so a session that left its searching to helpers recorded a rate from a few lookups, or none. Each helper's searches are now scored on its own transcript and counted with the session that started it, the way the saving estimate already read them. On this computer, helper sessions since 2026-12-01 ran 129 searches, 21 of them scored ([#299](https://github.com/starfoxcom/findwright/issues/299)).
+
 ## [2.10.0] - 2026-12-15
 
 ### Changed
