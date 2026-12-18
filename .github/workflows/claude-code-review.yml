@@ -1787,13 +1787,29 @@ jobs:
           # review action, run it in a copy of the checkout whose config comes
           # from the base branch; the checkout itself stays as it is for the
           # fallback steps. `--setting-sources user --strict-mcp-config` below
-          # also keeps the restored project settings from loading.
+          # also keeps the restored project settings from loading. A path the
+          # base holds that cannot be restored, even on a second try without
+          # hooks, leaves the review to the action steps, as the action itself
+          # stops then: the reviewer never runs without the base's copy.
           wt="$RUNNER_TEMP/credits-review"
           trap 'git worktree remove --force "$wt" >/dev/null 2>&1 || true' EXIT
           git worktree add --quiet --detach "$wt" HEAD
+          if ! git -C "$wt" rev-parse --verify --quiet "origin/$BASE_REF^{commit}" >/dev/null; then
+            echo "::warning::The base branch $BASE_REF cannot be read: the review runs on the action's attempts"
+            exit 1
+          fi
           for p in .claude .mcp.json .claude.json .gitmodules .ripgreprc CLAUDE.md CLAUDE.local.md AGENTS.md .husky; do
             rm -rf "${wt:?}/$p"
-            git -C "$wt" checkout "origin/$BASE_REF" -- "$p" 2>/dev/null || true
+            if ! listed=$(git -C "$wt" --literal-pathspecs ls-tree --name-only "origin/$BASE_REF" -- "$p"); then
+              echo "::warning::$p could not be read on the base branch: the review runs on the action's attempts"
+              exit 1
+            fi
+            [ -n "$listed" ] || continue
+            if ! git -C "$wt" checkout "origin/$BASE_REF" -- "$p" 2>/dev/null \
+              && ! git -C "$wt" -c core.hooksPath=/dev/null checkout "origin/$BASE_REF" -- "$p"; then
+              echo "::warning::$p could not be restored from the base branch: the review runs on the action's attempts"
+              exit 1
+            fi
           done
 
           # The answer the check below reads: the CLI's result, with the review
@@ -1925,7 +1941,7 @@ jobs:
         # A hang counts as a failure, so the backup still runs.
         timeout-minutes: 30
         if: steps.credits-answer.outputs.ok != 'yes'
-        # Pinned to the v1.0.296 release commit. The bare `@v1` floats.
+        # Pinned to the v1.0.298 release commit. The bare `@v1` floats.
         # Update via
         #   gh api repos/anthropics/claude-code-action/git/ref/tags/v1 --jq '.object.type + " " + .object.sha'
         # and, when the type is `tag` (an annotated tag), peel it to its commit:
@@ -1933,7 +1949,7 @@ jobs:
         # Confirm the diff, then bump the SHA here. Both tiers carry the same pin,
         # but this file always ships in a PR of its own, so the pin in
         # `.github/workflows/claude.yml` moves in a separate PR.
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1 (v1.0.296)
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23  # v1 (v1.0.298)
         continue-on-error: true
         with:
           # The account "Pick the review's account" picked, or without its index the first
@@ -2125,7 +2141,7 @@ jobs:
         timeout-minutes: 30
         if: steps.claude-review.outcome != 'skipped' && steps.main-answer.outputs.ok != 'yes' && steps.claude-cli-stable.outcome == 'success'
         continue-on-error: true
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1 (v1.0.296)
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23  # v1 (v1.0.298)
         with:
           # The account the backup moved to, or else the one "Pick the backup's
           # account" picked. Each name is written out (see the header); an
