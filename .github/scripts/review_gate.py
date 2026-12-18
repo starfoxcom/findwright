@@ -40,7 +40,8 @@ that harmless:
     and the deep workflow uses moments in nanoseconds: its hold, the moment the
     hold job read the PR's head, and its verdict, the moment its review job
     joined the review group, since the run that joined last cancels the one in
-    flight. The two tiers'
+    flight, raised above its own hold and the gate's stored deep_by so that
+    another runner's clock cannot rank an earlier hold above it. The two tiers'
     stamps are never compared with each other. A write from an older run never
     replaces a newer run's facts, so a cancelled deep run cannot undo the run
     that replaced it.
@@ -64,6 +65,7 @@ Every command prints one line; a bad argument prints {"error": ...} and exits 1.
 """
 
 import base64
+import bisect
 import fnmatch
 import json
 import re
@@ -74,8 +76,8 @@ from urllib.parse import quote
 
 # Never reviewed: the review app refuses its token to a run whose copy of the
 # review workflow differs from the default branch's, so a workflow-only PR has
-# to pass as non-reviewable. Only that one workflow: claude.yml (the deep tier
-# runs the default branch's copy), any other workflow, and a script or action
+# to pass as non-reviewable. Only that one workflow: claude.yml (whose edits
+# leave the review workflow unchanged), any other workflow, and a script or action
 # kept under .github/workflows/ are reviewed like any other file. A .yaml twin
 # would run as a separate workflow, so it is reviewed too.
 NEVER = re.compile(r"^\.github/workflows/claude-code-review\.yml$")
@@ -120,10 +122,11 @@ RED_OPENER = re.compile(r"(?:\[[ xX]\]|(?!\[[ xX]\]|[`🔴🟢])[\W\d_])*🔴")
 # 2. "Blocking" opening a line after the same markup, as written when the
 #    glyph is dropped: "1. **Blocking** — …", "### Blocking issues", "_Blocking_".
 BLOCKING = re.compile(r"(?:\[[ xX]\]|(?!\[[ xX]\]|[`🟢])[\W\d_])*(?:Blocking|BLOCKING)(?![^\W_])")
-# 3. "Blocking" right after a short label: up to 30 characters (a
-#    single-backtick code span counts as one; a longer backtick run ends
-#    the label) ending in a colon, a dash or a 🔴. After a
-#    colon any case counts ("**Verdict:** blocking"). After a dash or a 🔴,
+# 3. "Blocking" or a 🔴 right after a short label: up to 30 characters (a
+#    code span or an escaped backslash, backtick or pipe counts as one; any
+#    other backtick ends the label) ending in a colon, a dash or a 🔴. A 🔴 there always counts
+#    ("**Verdict**: 🔴 must fix", "a.py:3 — 🔴race"). After a
+#    colon any case of the word counts ("**Verdict:** blocking"). After a dash or a 🔴,
 #    "Blocking" and "BLOCKING" always count ("- `a.py:1` — Blocking: x"),
 #    and a lower-case "blocking" counts unless a word or a code span
 #    follows it, which makes it an adjective in prose ("Change 3 — blocking
@@ -135,11 +138,54 @@ _AFTER_LABEL = r"(?:(?![`🟢])[\W\d_])*"
 # "issue", even behind emphasis or a bracket ("— blocking **I/O**",
 # "— blocking (sync) writes").
 _ADJECTIVE = r"\s+[*_(\[~]*(?!(?i:findings?|issues?)(?![^\W_]))(?:[^\W_]|`)"
-LABEL = re.compile(r"(?:(?<![`\\])`[^`]+`(?!`)|[^`🔴🟢]){0,30}?"
-                   r"(?:[:：]" + _AFTER_LABEL + r"(?i:Blocking)"
+# A code span as _spans_out writes it, and a backslash as the rules that read
+# spans take it: with the backslash, backtick or pipe after it as one unit,
+# left to right, so a backtick _SPAN reaches is never an escaped one, and
+# alone before any other character.
+_SPAN = r"`[^`]+`"
+_ESCAPE = r"\\[\\`|]|\\(?![\\`|])"
+LABEL = re.compile(r"(?:" + _SPAN + "|" + _ESCAPE + r"|[^`🔴🟢\\]){0,30}?"
+                   r"(?:[:：]" + _AFTER_LABEL + r"(?:(?i:Blocking)(?![^\W_])|🔴)"
                    r"|(?:[—–−]|(?<![^\W_])[-‐‑]|🔴)" + _AFTER_LABEL
-                   + r"(?:Blocking|BLOCKING|(?i:blocking)(?![^\W_])(?!" + _ADJECTIVE + r")))"
-                   r"(?![^\W_])")
+                   + r"(?:🔴|(?:Blocking|BLOCKING)(?![^\W_])"
+                   r"|(?i:blocking)(?![^\W_])(?!" + _ADJECTIVE + r")))")
+# 4. A 🔴 opening a table cell, after spaces or emphasis: "| a.py:3 | 🔴 race |",
+#    "race | 🔴 must fix" (the outer pipes are optional). A cell takes a code
+#    span or a backslash escape whole, so a pipe inside either ends no cell.
+TABLE_RED = re.compile(r"(?:(?:" + _SPAN + "|" + _ESCAPE + r"|[^|`\\])*\|)*?[\s*_~]*🔴")
+# One piece of a line for _spans_out: an escape, a run of backticks, other
+# text, or a backslash that escapes nothing.
+_TOKEN = re.compile(r"\\[\\`|]|`+|[^\\`]+|\\")
+
+
+def _spans_out(line):
+    """The line in the one form the label and table rules read: each code
+    span rewritten as `x`, so they never read a pipe, colon or glyph inside
+    a span of any length, and every other backtick escaped, so it can never
+    pair with one. Read left to right as CommonMark reads it: a backslash
+    escapes the backslash, backtick or pipe after it, and a run of backticks
+    opens a span that ends at the next run of the same length; a run with no
+    such closer is literal."""
+    starts = {}
+    for run in re.finditer(r"`+", line):
+        starts.setdefault(run.end() - run.start(), []).append(run.start())
+    out, pos = [], 0
+    while pos < len(line):
+        token = _TOKEN.match(line, pos).group()
+        pos += len(token)
+        if token[0] != "`":
+            out.append(token)
+            continue
+        later = starts.get(len(token), [])
+        k = bisect.bisect_left(later, pos)
+        if k < len(later):
+            out.append("`x`")
+            pos = later[k] + len(token)
+        else:
+            out.append("\\`" * len(token))
+    return "".join(out)
+
+
 # The verdict is the last line, under the review action's footer. Only lines
 # that say nothing are skipped: a rule line, or an optional rule then pieces
 # joined by "·" or "•", each empty or one item after an optional "branch:":
@@ -166,6 +212,9 @@ def _footer(line):
             and (len(parts) > 1 or bool(FOOTER_LONE.match(rest))))
 # A quoted line ("> 🟢 LGTM") is someone else's verdict, never this one.
 VERDICT_LINE = re.compile(r"[\s#*_]*(?:🔴|🟢)")
+# The one passing verdict line: any other words after the 🟢 ("🟢 LGTM with
+# caveats", "🟢 All clear on hooks") are a verdict the binary rule forbids.
+PASS_LINE = re.compile(r"[\s#*_]*🟢[\s*_]*LGTM[\s*_.]*")
 VERDICTS = ("pass", "block", "missing", "error")
 STATE_VALUES = {
     "triage": ("reviewable", "skip"),
@@ -278,10 +327,27 @@ def _pick(bodies, tier, marker):
     return found[-1] if found else None
 
 
+def _early(lines):
+    """The first line that blocks wherever it sits, with how it blocks: "red"
+    for a 🔴 (RED_OPENER, TABLE_RED, or a LABEL that matched through its 🔴),
+    "word" for a "Blocking" (BLOCKING, LABEL); None when no line does."""
+    for line in lines:
+        plain = _spans_out(line)
+        if RED_OPENER.match(line) or TABLE_RED.match(plain):
+            return line, "red"
+        if BLOCKING.match(line):
+            return line, "word"
+        label = LABEL.match(plain)
+        if label:
+            return line, ("red" if label.group().endswith("🔴") else "word")
+    return None
+
+
 def _line(body):
     """The verdict line: the last line under the action's footer, which must
-    open with 🔴 or 🟢; any 🔴 on it blocks. A line that blocks wherever it
-    sits (RED_OPENER, BLOCKING, LABEL) blocks whatever the verdict line says:
+    open with 🔴 or 🟢; any 🔴 on it blocks, and a 🟢 passes only as
+    PASS_LINE. A line that blocks wherever it sits (RED_OPENER, TABLE_RED,
+    BLOCKING, LABEL) blocks whatever the verdict line says:
     a 🟢 after it ("once fixed, this is 🟢 LGTM", a "🟢 All clear on X"
     heading) must not pass it, and the glyph is what gets dropped. With any
     other last line, a 🔴 on the last line holding a glyph blocks; otherwise
@@ -289,9 +355,8 @@ def _line(body):
     "🟢 All clear on X" heading, never passes."""
     lines = body.splitlines()
     glyph = any("🔴" in l or "🟢" in l for l in lines)
-    early = next(((l, how) for l in lines for how, rule in
-                  (("red-over-glyph", RED_OPENER), ("word-over-glyph", BLOCKING), ("word-over-glyph", LABEL))
-                  if rule.match(l)), None)
+    green = any("🟢" in l for l in lines)
+    early = _early(lines)
     while lines and _footer(lines[-1]):
         lines.pop()
     last = lines[-1].strip() if lines else ""
@@ -299,9 +364,13 @@ def _line(body):
         return "block", last, "glyph"
     if early:
         line, how = early
-        return "block", line.strip(), (how if glyph else "word")
+        # A 🔴 line outranks a 🟢 line only where one exists; otherwise the 🔴
+        # is the verdict as written.
+        if how == "red":
+            return "block", line.strip(), ("red-over-glyph" if green else "glyph")
+        return "block", line.strip(), ("word-over-glyph" if glyph else "word")
     if VERDICT_LINE.match(last):
-        return "pass", last, "glyph"
+        return ("pass" if PASS_LINE.fullmatch(last) else "block"), last, "glyph"
     # No verdict line, but the last line holding a glyph holds a 🔴 ("Verdict:
     # 🔴 the writer races", then a closing remark): a block, never a missing
     # verdict, which would start a second deep review that could bury it.
@@ -313,8 +382,8 @@ def _line(body):
 
 def verdict(text, since, tier, marker=None):
     """The verdict in the bot's newest comment of `tier` posted at or after
-    `since`. A block read from a "Blocking" line rather than a 🔴 adds
-    `recovered`."""
+    `since`. A block read from a "Blocking" line, or from a 🔴 line in a
+    comment that also holds a 🟢, adds `recovered`."""
     body = _pick(_bot_bodies(text, since), tier, re.compile(marker, re.I) if marker else None)
     if body is None:
         return {"verdict": "missing", "line": ""}
@@ -325,7 +394,7 @@ def verdict(text, since, tier, marker=None):
     elif how == "word-over-glyph":
         out["recovered"] = "a line opening with Blocking outranks the 🟢 line"
     elif how == "red-over-glyph":
-        out["recovered"] = "a line opening with 🔴 outranks the later 🟢 line"
+        out["recovered"] = "a 🔴 line outranks the 🟢 line"
     return out
 
 
@@ -470,8 +539,9 @@ def _open_pulls(repo):
 
 
 def _branches(repo, sha):
-    """The default branch, whose copy runs the deep review, and the base of each open pull
-    request whose head is `sha`, whose copy runs the routine review."""
+    """The branches whose workflows must grant statuses: write before a status is
+    written: the default branch and the base of each open pull request whose
+    head is `sha`."""
     return {_gh("repos/%s" % repo)["default_branch"]} | {
         pull["base"]["ref"] for pull in _open_pulls(repo) if pull["head"]["sha"] == sha}
 
@@ -482,8 +552,8 @@ def _workflow(repo, path, branch):
 
 
 def _statuses_ready(repo, sha):
-    """Whether both review workflows grant statuses: write on every branch whose copy
-    runs for `sha`. A workflow missing on a branch counts as not. A lookup that still
+    """Whether both review workflows grant statuses: write on every branch `_branches`
+    names for `sha`. A workflow missing on a branch counts as not. A lookup that still
     fails after its retries raises once the check carries the verdict, so the check is
     current even where a step that continues on error leaves an older status."""
     if (repo, sha) not in _READY:
