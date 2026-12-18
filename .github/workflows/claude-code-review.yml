@@ -168,7 +168,7 @@ jobs:
             "repos/$REPO/commits/$HEAD_SHA/check-runs?check_name=Claude%20On-Demand&per_page=100" \
             --jq '[.check_runs[] | select(.name == "Claude On-Demand")] | first | .id // empty')
           if [ -n "$EXISTING" ]; then
-            echo "::notice::Claude On-Demand check already exists on $HEAD_SHA (id=$EXISTING) — skipping create"
+            echo "::notice::Claude On-Demand check already exists on $HEAD_SHA (id=$EXISTING), so it is not created again"
             exit 0
           fi
 
@@ -2667,7 +2667,7 @@ jobs:
             "repos/$REPO/commits/$HEAD_SHA/check-runs?check_name=Claude%20On-Demand&per_page=100" \
             --jq '[.check_runs[] | select(.name == "Claude On-Demand")] | first | .id // empty')
           if [ -z "$CHECK_ID" ]; then
-            echo "::error::Claude On-Demand check not found on $HEAD_SHA — init-gate must have skipped or failed"
+            echo "::error::Claude On-Demand check not found on $HEAD_SHA: init-gate must have skipped or failed"
             exit 1
           fi
 
@@ -2687,7 +2687,7 @@ jobs:
           EXISTING_CONCLUSION=$(printf '%s' "$EXISTING" | jq -r '.conclusion // ""')
           EXISTING_TITLE=$(printf '%s' "$EXISTING" | jq -r '.output.title // ""')
           if [ "$EXISTING_STATUS" = "completed" ] && { [ "$EXISTING_CONCLUSION" = "success" ] || [ "$EXISTING_CONCLUSION" = "failure" ]; }; then
-            echo "::notice::Claude On-Demand check $CHECK_ID is at terminal state ($EXISTING_CONCLUSION) — the deep tier has spoken; routine Resolve will not overwrite"
+            echo "::notice::Claude On-Demand check $CHECK_ID is at terminal state ($EXISTING_CONCLUSION): the deep tier has spoken, so routine Resolve will not overwrite it"
             exit 0
           fi
           # A deep review asked for by hand may be running with no label. It
@@ -2732,7 +2732,7 @@ jobs:
             gh api "repos/$REPO/check-runs/$CHECK_ID" -X PATCH \
               -F status="completed" \
               -F conclusion="skipped" \
-              -F "output[title]=Deep review skipped — no escalation" \
+              -F "output[title]=Deep review skipped: no escalation" \
               -F "output[summary]=Routine review found no uncertainty warranting deep-tier escalation. To request a deep review anyway, post a comment starting with \`@claude review this PR — depth pass on <focus>\`."
             echo "::notice::Set Claude On-Demand check $CHECK_ID to skipped (no escalation)"
           fi
@@ -2979,7 +2979,7 @@ jobs:
           FLOOR="${{ needs.claude-review.outputs.floor }}"
           DONE="${{ needs.post-review.outputs.done }}"
           if [ -z "$FLOOR" ] || [ -z "$DONE" ]; then
-            echo "::error::The routine review's start or end time is unknown — refusing to evaluate verdict without both bounds"
+            echo "::error::The routine review's start or end time is unknown, so the verdict is not evaluated without both bounds"
             echo "routine=error" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -3056,20 +3056,20 @@ jobs:
           HEAD_SHA="${{ github.event.pull_request.head.sha }}"
 
           if [ "${{ steps.routine.outcome }}" != "success" ]; then
-            echo "::error::Reading the routine verdict failed — failing closed"
+            echo "::error::Reading the routine verdict failed, so the gate fails closed"
             exit 1
           fi
           if [ "${{ needs.init-gate.result }}" != "success" ]; then
-            echo "::error::Init review gate did not succeed (bad gate settings?) — failing closed"
+            echo "::error::Init review gate did not succeed (bad gate settings?), so the gate fails closed"
             exit 1
           fi
           if [ "${{ needs.triage.result }}" != "success" ]; then
-            echo "::error::Triage did not succeed (result: ${{ needs.triage.result }}) — refusing to trust its outputs, failing closed"
+            echo "::error::Triage did not succeed (result: ${{ needs.triage.result }}), so its outputs are not trusted and the gate fails closed"
             exit 1
           fi
 
           if [ "$TRIAGE" = "skip" ]; then
-            echo "✅ Triage classified diff as non-reviewable — gate auto-passes"
+            echo "✅ Triage classified the diff as non-reviewable, so the gate passes by itself"
             if [ "$CHECKS" != "two" ]; then
               exit 0
             fi
@@ -3087,7 +3087,7 @@ jobs:
               EXISTING_CONCLUSION=$(printf '%s' "$EXISTING" | jq -r '.conclusion // ""')
               EXISTING_TITLE=$(printf '%s' "$EXISTING" | jq -r '.output.title // ""')
               if [ "$EXISTING_STATUS" = "completed" ] && { [ "$EXISTING_CONCLUSION" = "success" ] || [ "$EXISTING_CONCLUSION" = "failure" ]; }; then
-                echo "::notice::Claude On-Demand check $CHECK_ID is at terminal state ($EXISTING_CONCLUSION) — will not overwrite with skipped"
+                echo "::notice::Claude On-Demand check $CHECK_ID is at terminal state ($EXISTING_CONCLUSION), so it is not overwritten with skipped"
                 exit 0
               fi
               # Same for a deep review asked for by hand that is still running:
@@ -3112,13 +3112,13 @@ jobs:
                   -F "output[title]=Deep review running" \
                   -F "output[summary]=A deep review was asked for on this head and has not reported yet (claude.yml will PATCH this check on completion). If no deep run is alive, ask again with a comment starting with \`@claude review this PR\`." >/dev/null
                 fi
-                echo "::notice::A deep review is running on $HEAD_SHA — leaving Claude On-Demand at in_progress"
+                echo "::notice::A deep review is running on $HEAD_SHA, so Claude On-Demand stays in_progress"
                 exit 0
               fi
               gh api "repos/$REPO/check-runs/$CHECK_ID" -X PATCH \
                 -F status="completed" \
                 -F conclusion="skipped" \
-                -F "output[title]=Deep review skipped — diff non-reviewable" \
+                -F "output[title]=Deep review skipped: diff non-reviewable" \
                 -F "output[summary]=Triage classified the diff as non-reviewable (only the routine review workflow, and Markdown, images and fonts outside the always-reviewed paths). Deep review not applicable."
               echo "::notice::Set Claude On-Demand check $CHECK_ID to skipped (non-reviewable diff)"
             else
@@ -3129,13 +3129,13 @@ jobs:
               # failures. The reviewable path's Resolve step exits 1 in the
               # same scenario (clearer signal there); the non-reviewable path
               # self-heals to preserve the fast-path ~30-second auto-merge UX.
-              echo "::warning::Claude On-Demand check missing on $HEAD_SHA — creating directly (init-gate may have failed)"
+              echo "::warning::Claude On-Demand check missing on $HEAD_SHA, so it is created directly (init-gate may have failed)"
               gh api "repos/$REPO/check-runs" -X POST \
                 -F name="Claude On-Demand" \
                 -F head_sha="$HEAD_SHA" \
                 -F status="completed" \
                 -F conclusion="skipped" \
-                -F "output[title]=Deep review skipped — diff non-reviewable" \
+                -F "output[title]=Deep review skipped: diff non-reviewable" \
                 -F "output[summary]=Triage classified the diff as non-reviewable. init-gate did not create the check earlier in this run (Checks API blip or permission propagation delay); this step recovered by creating it directly."
               echo "::notice::Created Claude On-Demand check directly at skipped (recovery path)"
             fi
