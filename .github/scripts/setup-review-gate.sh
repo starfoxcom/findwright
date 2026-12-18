@@ -2,8 +2,10 @@
 # Sets up what the review gate needs on a GitHub repository: the
 # needs-deep-review label, merge settings, a ruleset per protected branch
 # that requires the "Review gate" check, the review token secret, and the
-# Claude GitHub App. With --check it changes nothing: it reports every
-# missing piece and exits 1 when any is missing.
+# Claude GitHub App. Under gitflow it also creates a develop branch GitHub
+# lacks, at the head of main, when main is the default branch and no --branch
+# is given. With --check it changes nothing: it reports every missing piece
+# and exits 1 when any is missing.
 #
 # No ruleset is created or repaired until the default branch holds
 # .github/scripts/review_gate.py: before the first setup PR merges there, the gate
@@ -30,11 +32,14 @@ readonly CHECK_RE='^[A-Za-z0-9 ._,()/:+-]+$'
 MODE=setup
 REPO=""
 BRANCHES=()
+# Whether --branch named the branches, so none is added to them.
+BRANCHES_NAMED=true
 REQUIRED=("Review gate")
 MERGE_STYLE=""
 # Whether release, hotfix and cascade PRs run between main and develop: the
 # saved branching answer, or whether a develop branch exists without one.
 GITFLOW=false
+SAVED_BRANCHING=""
 APPROVALS=0
 ACCOUNTS=1
 DEFAULT_BRANCH=""
@@ -53,7 +58,8 @@ Usage: setup-review-gate.sh [--check] [options]
   --repo OWNER/NAME    The repository (default: the one in this folder).
   --branch NAME        A branch to protect; repeat for more (default: the
                        default branch, plus develop when it exists, or main
-                       when develop is the default).
+                       when develop is the default). Named branches also
+                       turn off creating a missing develop: it is reported.
   --require NAME       Another check the branches require besides
                        "Review gate"; repeat for more.
   --merge-style STYLE  merge, squash or rebase: how work PRs merge (default:
@@ -159,8 +165,14 @@ validate_args() {
   done
 }
 
+# Whether GitHub holds the branch. Only GitHub's "not found" means it is
+# absent; any other failure stops here, so a read that failed never passes for
+# a missing branch.
 branch_exists() {
-  gh api "repos/$REPO/branches/$1" --silent 2> /dev/null
+  local err
+  err=$(gh api "repos/$REPO/branches/$1" --silent 2>&1) && return 0
+  [[ $err == *"HTTP 404"* ]] || die "cannot read whether $REPO holds $1: $err"
+  return 1
 }
 
 preflight() {
@@ -173,15 +185,16 @@ preflight() {
   admin=$(gh api "repos/$REPO" --jq .permissions.admin) || die "cannot read $REPO"
   [ "$admin" = true ] || die "$REPO: reading and changing its settings needs admin access"
   DEFAULT_BRANCH=$(gh api "repos/$REPO" --jq .default_branch)
-  local has_develop=false branching
+  local has_develop=false
   if branch_exists develop; then has_develop=true; fi
-  branching=$(saved_answer branching)
-  case "$branching" in
+  SAVED_BRANCHING=$(saved_answer branching)
+  case "$SAVED_BRANCHING" in
     gitflow) GITFLOW=true ;;
     trunk) GITFLOW=false ;;
     *) GITFLOW=$has_develop ;;
   esac
   if [ ${#BRANCHES[@]} -eq 0 ]; then
+    BRANCHES_NAMED=false
     BRANCHES=("$DEFAULT_BRANCH")
     if [ "$DEFAULT_BRANCH" != develop ] && [ "$has_develop" = true ]; then
       BRANCHES+=(develop)
@@ -562,12 +575,50 @@ step_rulesets() {
   done
 }
 
+# Under gitflow both long-lived branches live on GitHub. A missing develop is
+# created in one state only: main is the default branch and no --branch names
+# what to protect. It is cut at main's head through the API, which adds a
+# branch only at a commit GitHub holds and never moves one that exists. Every
+# other missing branch is only reported.
+step_branches() {
+  local other head
+  [ "$SAVED_BRANCHING" = gitflow ] || return 0
+  if [ "$DEFAULT_BRANCH" = develop ]; then other=main; else other=develop; fi
+  if ! branch_exists "$DEFAULT_BRANCH"; then
+    missing "branch $other: $REPO holds no commit yet, and GitHub adds a branch only at one it holds; push $DEFAULT_BRANCH first"
+    return 0
+  fi
+  if branch_exists "$other"; then
+    ok "branch $other"
+    return 0
+  fi
+  # Gitflow cuts develop from main, never main from develop.
+  if [ "$other" != develop ]; then
+    missing "branch $other: not on GitHub, and gitflow never cuts it from develop; push it from your release commit"
+    return 0
+  fi
+  if [ "$DEFAULT_BRANCH" != main ]; then
+    missing "branch develop: not on GitHub, and gitflow cuts it only from main, not $DEFAULT_BRANCH"
+    return 0
+  fi
+  if [ "$MODE" != setup ] || [ "$BRANCHES_NAMED" = true ]; then
+    missing "branch develop: not on GitHub; run this without --check or --branch to create it at main's head"
+    return 0
+  fi
+  head=$(gh api "repos/$REPO/branches/main" --jq .commit.sha) || die "cannot read main on $REPO"
+  gh api -X POST "repos/$REPO/git/refs" -f "ref=refs/heads/develop" -f "sha=$head" --silent \
+    || die "cannot create develop on $REPO"
+  fixed "branch develop, at the head of main"
+  BRANCHES+=(develop)
+}
+
 main() {
   parse_args "$@"
   preflight
   read_gate_checks
   read_gate_landed
   echo "Review gate on $REPO ($MODE)"
+  step_branches
   step_label
   step_merge
   step_secrets
