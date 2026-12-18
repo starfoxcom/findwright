@@ -150,9 +150,88 @@ LABEL = re.compile(r"(?:" + _SPAN + "|" + _ESCAPE + r"|[^`🔴🟢\\]){0,30}?"
                    + r"(?:🔴|(?:Blocking|BLOCKING)(?![^\W_])"
                    r"|(?i:blocking)(?![^\W_])(?!" + _ADJECTIVE + r")))")
 # 4. A 🔴 opening a table cell, after spaces or emphasis: "| a.py:3 | 🔴 race |",
-#    "race | 🔴 must fix" (the outer pipes are optional). A cell takes a code
-#    span or a backslash escape whole, so a pipe inside either ends no cell.
+#    "race | 🔴 must fix" (the outer pipes are optional). On a line outside a
+#    real table a cell takes a code span or a backslash escape whole, so a
+#    pipe inside either ends no cell; rows of a real table split as below.
 TABLE_RED = re.compile(r"(?:(?:" + _SPAN + "|" + _ESCAPE + r"|[^|`\\])*\|)*?[\s*_~]*🔴")
+# A row of a real table splits as GitHub splits it: on every pipe no backslash
+# escapes, code spans included, before any span is read. So in a table a 🔴
+# opening a cell blocks even after a pipe inside backticks ("| a.py `x | 🔴 race` |").
+_ROW_PIECE = re.compile(r"\\.|\||[^\\|]+|\\")
+_RED_CELL = re.compile(r"[\s*_~]*🔴")
+_DELIMITER_CELL = re.compile(r"\s*:?-+:?\s*")
+# One quote or list marker a table inside container blocks sits behind
+# ("> - > | a | b |"). A line is read with 0 to _MAX_DEPTH of them dropped,
+# each reading beside the others, since GitHub keeps some as cell text
+# ("> 2. | b" after a paragraph line): dropping one only ever adds table rows.
+_MARKER = re.compile(r"[ \t]*(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+)")
+_MAX_DEPTH = 16
+
+
+def _cells(line):
+    """A table row's cells: split on each unescaped pipe, with one pipe at
+    either end of the row taken as its edge rather than an empty cell."""
+    pieces = _ROW_PIECE.findall(line.strip())
+    if pieces[:1] == ["|"]:
+        pieces = pieces[1:]
+    if len(pieces) > 1 and pieces[-1] == "|":
+        pieces = pieces[:-1]
+    cells, cell = [], ""
+    for piece in pieces:
+        if piece == "|":
+            cells.append(cell)
+            cell = ""
+        else:
+            cell += piece
+    cells.append(cell)
+    return cells
+
+
+def _table_rows(lines, headers=None):
+    """The indexes of the lines GitHub renders as table rows: a header row
+    right above a delimiter row ("|---|:--:|") with as many cells, then
+    every line after them up to the first blank one. `headers` gives each
+    line's other readings, any of which may be the header."""
+    rows, i = set(), 1
+    while i < len(lines):
+        delimiter = _cells(lines[i])
+        header = headers[i - 1] if headers else [lines[i - 1]]
+        if ("|" in lines[i] and lines[i - 1].strip() and all(_DELIMITER_CELL.fullmatch(c) for c in delimiter)
+                and any(len(_cells(reading)) == len(delimiter) for reading in header)):
+            rows.add(i - 1)
+            i += 1
+            while i < len(lines) and lines[i].strip():
+                rows.add(i)
+                i += 1
+        i += 1
+    return rows
+
+
+def _readings(line):
+    """The line as written, then with each further leading marker dropped."""
+    out, pos = [line], 0
+    while len(out) <= _MAX_DEPTH:
+        marker = _MARKER.match(line, pos)
+        if not marker:
+            break
+        pos = marker.end()
+        out.append(line[pos:])
+    return out
+
+
+def _table_cells(lines):
+    """The cells of every table row, by line index, in all its readings. A
+    delimiter and body rows are read with the same number of markers dropped
+    from each line (or all it has); the header may be any reading of its line,
+    since a lazy continuation line carries fewer markers than the rows below."""
+    readings = [_readings(line) for line in lines]
+    rows = set()
+    for depth in range(max(map(len, readings), default=1)):
+        copy = [reading[min(depth, len(reading) - 1)] for reading in readings]
+        rows |= _table_rows(copy, readings)
+    return {index: [cell for reading in readings[index] for cell in _cells(reading)] for index in rows}
+
+
 # One piece of a line for _spans_out: an escape, a run of backticks, other
 # text, or a backslash that escapes nothing.
 _TOKEN = re.compile(r"\\[\\`|]|`+|[^\\`]+|\\")
@@ -329,11 +408,15 @@ def _pick(bodies, tier, marker):
 
 def _early(lines):
     """The first line that blocks wherever it sits, with how it blocks: "red"
-    for a 🔴 (RED_OPENER, TABLE_RED, or a LABEL that matched through its 🔴),
+    for a 🔴 (RED_OPENER, TABLE_RED, a 🔴 opening a cell of a real table, or
+    a LABEL that matched through its 🔴),
     "word" for a "Blocking" (BLOCKING, LABEL); None when no line does."""
-    for line in lines:
+    table = _table_cells(lines)
+    for index, line in enumerate(lines):
         plain = _spans_out(line)
         if RED_OPENER.match(line) or TABLE_RED.match(plain):
+            return line, "red"
+        if any(_RED_CELL.match(cell) for cell in table.get(index, ())):
             return line, "red"
         if BLOCKING.match(line):
             return line, "word"
