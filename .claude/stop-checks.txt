@@ -1,0 +1,5 @@
+# The checks a cloud session runs before it ends its turn: one shell command per line, run from
+# the project folder in this order. Each line runs exactly as written, so it needs no escaping.
+# Blank lines and lines starting with # are skipped, and so is a line that still holds a setup
+# placeholder in double braces.
+npm test

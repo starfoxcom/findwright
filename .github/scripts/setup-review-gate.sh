@@ -602,7 +602,7 @@ step_branches() {
     return 0
   fi
   if [ "$MODE" != setup ] || [ "$BRANCHES_NAMED" = true ]; then
-    missing "branch develop: not on GitHub; run this without --check or --branch to create it at main's head"
+    missing "branch develop: not on GitHub; run this without --check or --branch to create it at main's head. The person runs that one, as ! bash .github/scripts/setup-review-gate.sh, since the project's deny rules refuse the session a push to develop"
     return 0
   fi
   head=$(gh api "repos/$REPO/branches/main" --jq .commit.sha) || die "cannot read main on $REPO"
