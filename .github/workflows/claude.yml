@@ -170,7 +170,7 @@ jobs:
         run: |
           PR_NUMBER="${{ github.event.issue.number || github.event.pull_request.number }}"
           if [ -z "$PR_NUMBER" ]; then
-            echo "::notice::Not on a PR — skipping HEAD SHA resolution"
+            echo "::notice::Not on a PR, so HEAD SHA resolution is skipped"
             echo "head_sha=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -504,18 +504,20 @@ jobs:
       # The PR's commits, read again now that this job has joined the review
       # group: the run that joined last reviews the head current at its join,
       # so a hold left on an older head by a run it cancelled does not
-      # matter. The verdict's order stamp is taken here too: the run that
-      # joined last outranks every run it cancelled and every hold written
-      # before it joined.
+      # matter. The verdict's order stamp is taken here too, from this
+      # runner's clock but above every stamp written before the join (this
+      # run's own hold and the head's stored deep_by), so another runner's
+      # clock cannot rank a hold written before the join above this verdict.
       - name: Resolve PR HEAD SHA
         id: pr-head
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.hold.outputs.pr_number }}
+          HELD_STAMP: ${{ needs.hold.outputs.stamp }}
         run: |
           STAMP=$(date +%s%N)
           if [ -z "$PR_NUMBER" ]; then
-            echo "::notice::Not on a PR — skipping HEAD SHA resolution"
+            echo "::notice::Not on a PR, so HEAD SHA resolution is skipped"
             echo "head_sha=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -531,6 +533,24 @@ jobs:
             echo "::error::Could not resolve the head and base commits of PR $PR_NUMBER"
             exit 1
           fi
+          # The head's stored gate state, empty when it has no gate yet or the
+          # gate cannot be read: the stamp then rests on the clock and the hold.
+          STATE=""
+          for attempt in 1 2 3; do
+            if STATE=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=Review%20gate&per_page=100" \
+                --jq '[.check_runs[] | select(.name == "Review gate")] | max_by(.id) | .external_id // ""'); then
+              break
+            fi
+            STATE=""
+            [ "$attempt" = 3 ] || sleep 10
+          done
+          STORED=$(printf '%s' "$STATE" | sed -n 's/.*deep_by=\([0-9]*\)\..*/\1/p')
+          for floor in "$HELD_STAMP" "$STORED"; do
+            # At most 19 digits, the first below 9, so bash's 64-bit sum holds.
+            if [[ $floor =~ ^[0-8]?[0-9]{1,18}$ ]] && (( STAMP <= 10#$floor )); then
+              STAMP=$((10#$floor + 1))
+            fi
+          done
           {
             echo "pr_number=$PR_NUMBER"
             echo "head_sha=$HEAD_SHA"
@@ -1484,10 +1504,10 @@ jobs:
             | "status=\(.api_error_status // "") \(if .is_error == true then .result // "" else "" end)"' \
             "$RUNNER_TEMP/claude-execution-output.json" 2>/dev/null || true)
           if printf '%s' "$RESULT" | grep -qiE '^status=429|rate_limit_error|usage limit|quota exceeded|resource_exhausted|(hit|reached) your [^.]{0,40}limit|(5-hour|weekly|daily|session|opus|sonnet) limit'; then
-            echo "::warning::Usage limit detected in attempt 1 — skipping the same-model retry, falling back to the fallback model"
+            echo "::warning::Usage limit detected in attempt 1: skipping the same-model retry and falling back to the fallback model"
             echo "usage_limit=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::Attempt 1 failure is not a usage limit — retrying with the same model"
+            echo "::notice::Attempt 1 failure is not a usage limit, so retrying with the same model"
             echo "usage_limit=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -1915,7 +1935,7 @@ jobs:
           if [ "$REVIEWER" = "none" ]; then
             echo "::error::This run posted no deep review"
           elif [ -z "$FLOOR" ]; then
-            echo "::error::The review's start time is unknown — refusing to evaluate the verdict without a stale-comment floor"
+            echo "::error::The review's start time is unknown, so the verdict is not evaluated without a stale-comment floor"
           elif gh api --paginate "repos/$REPO/issues/$PR_NUMBER/comments" > "$RUNNER_TEMP/all-comments.json" \
               && jq -s --arg m "$mark" '[add[] | select(((.body // "") | gsub("\r"; "") | split("\n") | .[1]) == $m)]' \
                 "$RUNNER_TEMP/all-comments.json" > "$RUNNER_TEMP/deep-comments.json"; then
@@ -2001,7 +2021,7 @@ jobs:
               "repos/$REPO/commits/$HEAD_SHA/check-runs?check_name=Claude%20On-Demand&per_page=100" \
               --jq '[.check_runs[] | select(.name == "Claude On-Demand")] | first | .id // empty') || CHECK_ID=""
             if [ -z "$CHECK_ID" ] && [ -n "$CHECKS" ]; then
-              echo "::error::Claude On-Demand check not found on $HEAD_SHA — Upsert step must have failed"
+              echo "::error::Claude On-Demand check not found on $HEAD_SHA: the Upsert step must have failed"
               STATUS=1
             elif [ -n "$CHECK_ID" ]; then
               gh api "repos/$REPO/check-runs/$CHECK_ID" -X PATCH \
