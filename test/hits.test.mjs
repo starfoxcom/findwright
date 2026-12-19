@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { assess, fellShort, recordSession, scoredSearches, sinceFit, transcriptsOf } from "../src/hits.mjs";
+import { find } from "../src/find.mjs";
 import { openIndex, refresh } from "../src/store.mjs";
 
 const short = (n, fields) => ({ session: `s${n}`, scored: 10, hits: 5, misses: [], ...fields });
@@ -249,6 +250,8 @@ test("a run of complete regex answers scores a file it named, or one not known t
   }
   const anHourOn = new Date(Date.now() + 60 * 60 * 1000);
   utimesSync(join(root, "later.mjs"), anHourOn, anHourOn);
+  // fresh.mjs is opened a second after it was written, however long the cases before it take.
+  const freshOpen = new Date(statSync(join(root, "fresh.mjs")).mtimeMs + 1000);
   const edit = (id, name, old, now) =>
     [id, "Edit", { file_path: join(root, name), old_string: old, new_string: now }, "ok"];
   const addQ = (id) => edit(id, "added.mjs", "plain = 1;", "plain = 1;\nconst q = 2;");
@@ -299,7 +302,8 @@ test("a run of complete regex answers scores a file it named, or one not known t
       ["3", "Bash", { command: "make" }, "ok", false, new Date(Date.now() + 2 * 60 * 60 * 1000)]],
       [{ hit: false, wanted: "later.mjs" }]],
     ["a file written less than 2 s before the open is scored", [search("1", { patterns: ["q"] }, "No matches."),
-      read("2", { name: "fresh.mjs", input: { offset: 1 } })], [{ hit: false, wanted: "fresh.mjs" }]],
+      [...read("2", { name: "fresh.mjs", input: { offset: 1 } }), false, freshOpen]],
+      [{ hit: false, wanted: "fresh.mjs" }]],
     ["an answer cut short is scored",
       [search("1", { patterns: ["q"] }, "b.mjs\n  3: q\n(more matches; narrow the search)"), read("2")], miss],
     ["an answer stopped by the time limit is scored",
@@ -351,6 +355,87 @@ test("assess gives a regex miss its own cause and no find limit to raise", () =>
   const report = assess(db, root);
   db.close();
   assert.deepEqual({ regex: report.byCause.regex, suggestions: report.suggestions }, { regex: 1, suggestions: [] });
+  rmSync(root, { recursive: true, force: true });
+});
+
+// A repo that ignores notes/ and marks gen/ generated, with `config` as its FindWright config and
+// a file in each place the tests open.
+function repoKeepingOut(config = {}) {
+  const root = repoFittedAt(new Date());
+  writeFileSync(join(root, ".gitignore"), "notes/\n");
+  writeFileSync(join(root, ".gitattributes"), "gen/** linguist-generated\n");
+  writeFileSync(join(root, ".findwright", "config.json"), JSON.stringify({ rules: [], ...config }));
+  for (const path of ["notes/handoff.md", "gen/out.js", "src/skip.mjs", "src/b.mjs"]) {
+    mkdirSync(join(root, path, ".."), { recursive: true });
+    writeFileSync(join(root, path), "export const plain = 1;\n");
+  }
+  return root;
+}
+
+test("an open through a linked folder, which git refuses to check, leaves the other opens' check alone", (t) => {
+  const root = repoKeepingOut();
+  const outside = mkdtempSync(join(tmpdir(), "findwright-outside-"));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  });
+  writeFileSync(join(outside, "deep.mjs"), "export const plain = 1;\n");
+  try {
+    symlinkSync(outside, join(root, "linked"), "junction");
+  } catch {
+    t.skip("this system does not let the test make a linked folder");
+    return;
+  }
+  // The linked open comes before any search, so it scores nothing itself.
+  const steps = [["1", "Read", { file_path: join(root, "linked", "deep.mjs") }],
+    ["2", "mcp__findwright__find", { query: "q" }, "src/a.mjs\n"],
+    ["3", "Read", { file_path: join(root, "notes", "handoff.md") }],
+    ["4", "Read", { file_path: join(root, "src", "b.mjs") }]];
+  assert.deepEqual(scoredOf(root, steps), [{ hit: false, wanted: "src/b.mjs" }]);
+});
+
+test("a first open of a file the index can never hold leaves the run to the next open", () => {
+  const cases = [
+    ["a git-ignored note", "notes/handoff.md", {}, "src/b.mjs"],
+    ["a file marked generated", "gen/out.js", {}, "src/b.mjs"],
+    ["a file the config excludes", "src/skip.mjs", { exclude: ["src/skip.mjs"] }, "src/b.mjs"],
+    ["a git-ignored note an include takes in", "notes/handoff.md", { include: ["notes/**"] }, "notes/handoff.md"],
+    ["a generated file an include takes in", "gen/out.js", { include: ["gen/**"] }, "gen/out.js"],
+  ];
+  for (const [name, opened, config, scored] of cases) {
+    const root = repoKeepingOut(config);
+    const steps = [["1", "mcp__findwright__find", { query: "q" }, "src/a.mjs\n"],
+      ["2", "Read", { file_path: join(root, opened) }], ["3", "Read", { file_path: join(root, "src", "b.mjs") }]];
+    assert.deepEqual(scoredOf(root, steps), [{ hit: false, wanted: scored }], name);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("assess leaves out misses recorded for files the index can never hold", () => {
+  const root = repoKeepingOut();
+  const misses = ["notes/handoff.md", "gen/out.js"].map((wanted) => ({ query: "q", tool: "find", wanted }));
+  writeFileSync(join(root, ".findwright", "hits.jsonl"), `${JSON.stringify(short(1, { misses }))}\n`);
+  const db = openIndex(root);
+  const report = assess(db, root);
+  db.close();
+  assert.deepEqual({ misses: report.misses, suggestions: report.suggestions }, { misses: 0, suggestions: [] });
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("assess answers a file ranked past the answer's end with advice on the find call, not the config", () => {
+  const root = repoFittedAt(new Date());
+  mkdirSync(join(root, "src"));
+  for (let i = 0; i < 20; i += 1) writeFileSync(join(root, "src", `w${i}.mjs`), `export function report${i}() {}\n`);
+  execFileSync("git", ["add", "."], { cwd: root });
+  const db = openIndex(root);
+  refresh(db, root);
+  const wanted = find(db, { query: "report", limit: 200 })[13].path;
+  writeFileSync(join(root, ".findwright", "hits.jsonl"),
+    `${JSON.stringify(short(1, { misses: [{ query: "report", tool: "find", wanted }] }))}\n`);
+  const report = assess(db, root);
+  db.close();
+  const advice = report.suggestions.map(({ change, limit }) => ({ change, limit }));
+  assert.deepEqual(advice, [{ change: "query", limit: 14 }]);
   rmSync(root, { recursive: true, force: true });
 });
 

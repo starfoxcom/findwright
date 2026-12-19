@@ -318,6 +318,28 @@ function generatedFiles(root, paths) {
   return files;
 }
 
+// Windows paths ignore letter case, so an open may spell a listed file another way.
+const pathKey = (path) => (process.platform === "win32" ? path.toLowerCase() : path);
+
+const isFileAt = (root, path) => {
+  try {
+    return statSync(join(root, path)).isFile();
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The paths among `paths`, relative to `root`, that the index can never hold under `config`: files
+ * that exist but `listFiles` leaves out, such as git-ignored or generated ones. A path with no file
+ * behind it is not among them, since nothing shows what the index would make of it.
+ */
+export function unindexable(root, config, paths) {
+  if (!paths.length) return new Set();
+  const listed = new Set(listFiles(root, config).map(pathKey));
+  return new Set(paths.filter((path) => !listed.has(pathKey(path)) && isFileAt(root, path)));
+}
+
 // The files git lists, less those marked generated; an include can still take one back in.
 export function listFiles(root, config) {
   const git = execFileSync("git", ["ls-files", "-co", "--exclude-standard", "-z"],
