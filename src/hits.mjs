@@ -496,8 +496,14 @@ export function assess(db, root, model = null) {
   }
   const low = count("ranked-low");
   if (low.length) {
+    // The answer limit is an argument of each `find` call; the config has no setting for it.
     const ranks = low.map((c) => c.rank).sort((a, b) => a - b);
-    suggestions.push({ change: "limit", value: Math.min(30, ranks[Math.floor(ranks.length * 0.8)]), why: "the wanted file was found but listed past the answer's end" });
+    suggestions.push({
+      change: "query",
+      limit: ranks[Math.floor(ranks.length * 0.8)],
+      why: "the wanted file was found but listed past the answer's end: pass a larger limit on find calls that ask"
+        + " this broadly, or word the query with names the file holds. The config has no answer-limit setting.",
+    });
   }
   return { misses: causes.length, byCause: Object.fromEntries(["not-indexed", "no-symbols", "ranked-low", "no-shared-words", "binary", "regex"].map((r) => [r, count(r).length])), suggestions };
 }
