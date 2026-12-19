@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { assess, fellShort, recordSession, scoredSearches, sinceFit, transcriptsOf } from "../src/hits.mjs";
@@ -249,6 +249,8 @@ test("a run of complete regex answers scores a file it named, or one not known t
   }
   const anHourOn = new Date(Date.now() + 60 * 60 * 1000);
   utimesSync(join(root, "later.mjs"), anHourOn, anHourOn);
+  // fresh.mjs is opened a second after it was written, however long the cases before it take.
+  const freshOpen = new Date(statSync(join(root, "fresh.mjs")).mtimeMs + 1000);
   const edit = (id, name, old, now) =>
     [id, "Edit", { file_path: join(root, name), old_string: old, new_string: now }, "ok"];
   const addQ = (id) => edit(id, "added.mjs", "plain = 1;", "plain = 1;\nconst q = 2;");
@@ -299,7 +301,8 @@ test("a run of complete regex answers scores a file it named, or one not known t
       ["3", "Bash", { command: "make" }, "ok", false, new Date(Date.now() + 2 * 60 * 60 * 1000)]],
       [{ hit: false, wanted: "later.mjs" }]],
     ["a file written less than 2 s before the open is scored", [search("1", { patterns: ["q"] }, "No matches."),
-      read("2", { name: "fresh.mjs", input: { offset: 1 } })], [{ hit: false, wanted: "fresh.mjs" }]],
+      [...read("2", { name: "fresh.mjs", input: { offset: 1 } }), false, freshOpen]],
+      [{ hit: false, wanted: "fresh.mjs" }]],
     ["an answer cut short is scored",
       [search("1", { patterns: ["q"] }, "b.mjs\n  3: q\n(more matches; narrow the search)"), read("2")], miss],
     ["an answer stopped by the time limit is scored",
@@ -351,6 +354,43 @@ test("assess gives a regex miss its own cause and no find limit to raise", () =>
   const report = assess(db, root);
   db.close();
   assert.deepEqual({ regex: report.byCause.regex, suggestions: report.suggestions }, { regex: 1, suggestions: [] });
+  rmSync(root, { recursive: true, force: true });
+});
+
+// A repo that ignores notes/ and marks gen/ generated, with `config` as its FindWright config.
+function repoKeepingOut(config = {}) {
+  const root = repoFittedAt(new Date());
+  writeFileSync(join(root, ".gitignore"), "notes/\n");
+  writeFileSync(join(root, ".gitattributes"), "gen/** linguist-generated\n");
+  writeFileSync(join(root, ".findwright", "config.json"), JSON.stringify({ rules: [], ...config }));
+  return root;
+}
+
+test("a first open of a file the index can never hold leaves the run to the next open", () => {
+  const cases = [
+    ["a git-ignored note", "notes/handoff.md", {}, "src/b.mjs"],
+    ["a file marked generated", "gen/out.js", {}, "src/b.mjs"],
+    ["a file the config excludes", "src/skip.mjs", { exclude: ["src/skip.mjs"] }, "src/b.mjs"],
+    ["a git-ignored note an include takes in", "notes/handoff.md", { include: ["notes/**"] }, "notes/handoff.md"],
+    ["a generated file an include takes in", "gen/out.js", { include: ["gen/**"] }, "gen/out.js"],
+  ];
+  for (const [name, opened, config, scored] of cases) {
+    const root = repoKeepingOut(config);
+    const steps = [["1", "mcp__findwright__find", { query: "q" }, "src/a.mjs\n"],
+      ["2", "Read", { file_path: join(root, opened) }], ["3", "Read", { file_path: join(root, "src", "b.mjs") }]];
+    assert.deepEqual(scoredOf(root, steps), [{ hit: false, wanted: scored }], name);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("assess leaves out misses recorded for files the index can never hold", () => {
+  const root = repoKeepingOut();
+  const misses = ["notes/handoff.md", "gen/out.js"].map((wanted) => ({ query: "q", tool: "find", wanted }));
+  writeFileSync(join(root, ".findwright", "hits.jsonl"), `${JSON.stringify(short(1, { misses }))}\n`);
+  const db = openIndex(root);
+  const report = assess(db, root);
+  db.close();
+  assert.deepEqual({ misses: report.misses, suggestions: report.suggestions }, { misses: 0, suggestions: [] });
   rmSync(root, { recursive: true, force: true });
 });
 
