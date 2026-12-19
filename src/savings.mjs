@@ -119,17 +119,28 @@ function summed(groups) {
 
 const perSearch = (side, field) => (side.count ? side[field] / side.count : 0);
 
+// The fewest misses a group needs before its own miss cost is trusted. The turns between a search
+// and its file open often range from 0 to 11, so a few misses with short gaps can look cheaper than
+// the hits and clamp the group's whole saving to $0. At ten, no single gap moves the mean by more
+// than a tenth of its size; a group with fewer misses borrows from the pooled groups.
+const MIN_OWN_MISSES = 10;
+
+const hasOwnMeasure = (group) => (group?.misses.count ?? 0) >= MIN_OWN_MISSES;
+
 // A miss's extra cost measured in its own group, in dollars.
 function measured(group) {
   return Math.max(0, perSearch(group.misses, "cost") - perSearch(group.hits, "cost"));
 }
 
-// A miss's extra cost for a group with no miss of its own: the extra turns other groups measured,
-// with their average tokens per turn, priced at this group's model.
+// A miss's extra cost for a group with too few misses of its own: the extra turns the pooled
+// groups measured, with their average tokens per turn, priced at this group's model. The groups at
+// the same effort are the source once they hold MIN_OWN_MISSES misses, the bar a group's own
+// measure meets; otherwise every group is.
 function borrowed(model, effort, pooled) {
   const all = Object.values(pooled);
-  const source = [all.filter((g) => g.effort === effort), all].map(summed).find((g) => g.misses.count);
-  if (!source) return 0;
+  const sameEffort = summed(all.filter((g) => g.effort === effort));
+  const source = hasOwnMeasure(sameEffort) ? sameEffort : summed(all);
+  if (!source.misses.count) return 0;
   const extraTurns = Math.max(0, perSearch(source.misses, "turns") - perSearch(source.hits, "turns"));
   const turns = source.misses.turns;
   const perTurn = Object.fromEntries(TOKEN_CLASSES.map((c) => [c, turns ? source.misses.tokens[c] / turns : 0]));
@@ -158,10 +169,10 @@ export function estimateSaving({ main, helpers }, pooled) {
       if (!group.hits.count) continue;
       const { model, effort } = group;
       const own = pooled[groupKey(model, effort)];
-      const cost = own?.misses.count ? measured(own) : borrowed(model, effort, pooled);
+      const isMeasured = hasOwnMeasure(own);
+      const cost = isMeasured ? measured(own) : borrowed(model, effort, pooled);
       if (cost === null || !priceOf(model)) { unpriced.add(model); continue; }
       dollars += group.hits.count * cost;
-      const isMeasured = Boolean(own?.misses.count);
       detail.push({ role, model, effort, hits: group.hits.count, perMiss: round(cost), measured: isMeasured });
     }
     return round(dollars);
