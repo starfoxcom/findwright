@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.2] - 2026-12-19
+
+### Fixed
+
+- **`assess` no longer suggests an answer limit the config cannot hold.** When the wanted file was found but listed past the end of the answer, `assess` used to suggest a `limit` change, which `.findwright/config.json` drops without a word, so the same advice came back every time. It now suggests passing a larger `limit` on `find` calls that ask that broadly, or wording the query with names the file holds, and gives the rank that would have covered most of those misses instead of capping it at 30.
+- **The estimated saving of helper sessions no longer reads $0 because of a few cheap misses.** A model and effort now needs at least 10 missed searches of its own before its own miss cost is trusted; with fewer, it borrows the cost measured across all sessions, and the `hits` report marks it `measured: false`. Helper sessions rarely miss, so two or three misses that happened to cost less than the hits used to zero out every helper hit.
+- **Opening a file the index can never hold no longer counts as a missed search.** A search followed by a read of a git-ignored note, a file `.gitattributes` marks generated, or a file the config excludes is now left out of the hit rate, unless an `include` takes that file into the index. `assess` leaves such misses out too, so it no longer suggests indexing a whole folder because a session opened its hand-off file.
+
 ## [2.12.1] - 2026-12-16
 
 ### Fixed
