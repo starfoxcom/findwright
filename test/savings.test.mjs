@@ -41,13 +41,14 @@ function repo() {
   return root;
 }
 
-// A session transcript at `<root>/<name>.jsonl`, with one helper whose transcript holds `helperSteps`.
-function session(root, name, steps, helperSteps = null) {
+// A session transcript at `<root>/<name>.jsonl`, with one helper whose transcript holds
+// `helperSteps`, run at `helperEffort`.
+function session(root, name, steps, helperSteps = null, helperEffort = "high") {
   const file = join(root, `${name}.jsonl`);
   transcript(file, steps);
   if (helperSteps) {
     mkdirSync(join(root, name, "subagents"), { recursive: true });
-    transcript(join(root, name, "subagents", "agent-1.jsonl"), helperSteps, { sidechain: true });
+    transcript(join(root, name, "subagents", "agent-1.jsonl"), helperSteps, { sidechain: true, effort: helperEffort });
   }
   return file;
 }
@@ -59,11 +60,12 @@ test("the saving prices a miss's extra turns per model and effort, for the sessi
     find("r3", opus, "src/b.mjs"), grep("r4", opus, MILLION), read("r5", opus, "src/c.mjs"),
   ], [find("h1", haiku, "src/a.mjs"), read("h2", haiku, "src/a.mjs")]);
   const first = recordSession(root, { transcript: main }).saved;
-  // The miss cost one extra turn of 1M input tokens on Opus 5.5 ($4 per million). The helper's
-  // Haiku 5.5 group has no miss of its own, so it borrows that turn at Haiku's long-prompt price.
+  // The miss cost one extra turn of 1M input tokens on Opus 5.5 ($4 per million). Neither group
+  // has enough misses of its own, so both borrow that turn, the helper's Haiku 5.5 group at
+  // Haiku's long-prompt price.
   assert.deepEqual([first.main, first.helpers], [4, 0.5]);
   assert.deepEqual(first.groups.map((g) => [g.role, g.model, g.measured]),
-    [["main", opus, true], ["helpers", haiku, false]]);
+    [["main", opus, false], ["helpers", haiku, false]]);
 
   const later = session(root, "later", [find("s1", opus, "src/a.mjs"), read("s2", opus, "src/a.mjs")]);
   const laterSaving = recordSession(root, { transcript: later }).saved;
@@ -90,6 +92,42 @@ test("a session whose only searches ran in its helpers still counts toward later
   // The earlier miss cost one turn of 1M input tokens, past Haiku 5.5's long-prompt threshold.
   assert.equal(recordSession(root, { transcript: later }).saved.helpers, 0.5);
   rmSync(root, { recursive: true, force: true });
+});
+
+// `count` missed searches, each found one turn of 1M input tokens later in a file of its own.
+const misses = (prefix, model, count) => Array.from({ length: count }, (_, i) => [
+  find(`${prefix}f${i}`, model, "src/b.mjs"), grep(`${prefix}g${i}`, model, MILLION),
+  read(`${prefix}r${i}`, model, `src/${prefix}${i}.mjs`),
+]).flat();
+
+test("a group measures its own miss cost only from ten misses on", () => {
+  for (const [name, count, isMeasured] of [["nine misses", 9, false], ["ten misses", 10, true]]) {
+    const root = repo();
+    const file = session(root, "now", [read("r1", opus, "src/x.mjs")],
+      [find("h1", haiku, "src/a.mjs"), read("h2", haiku, "src/a.mjs"), ...misses("m", haiku, count)]);
+    const { saved } = recordSession(root, { transcript: file });
+    // Measured or borrowed, a miss here costs one Haiku 5.5 turn of 1M input tokens.
+    assert.deepEqual(saved.groups.map((g) => [g.perMiss, g.measured]), [[0.5, isMeasured]], name);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a helper group whose few misses cost less than its hits still saves", () => {
+  for (const [name, helperEffort] of [["at the main session's effort", "high"], ["alone at its effort", "low"]]) {
+    const root = repo();
+    session(root, "earlier", [
+      ...["a", "b", "c"].flatMap((f) => [find(`h${f}`, opus, `src/${f}.mjs`), read(`o${f}`, opus, `src/${f}.mjs`)]),
+      ...misses("m", opus, 3),
+    ]);
+    const file = session(root, "now", [read("r1", opus, "src/x.mjs")], [
+      find("h1", haiku, "src/a.mjs"), grep("h2", haiku, MILLION), read("h3", haiku, "src/a.mjs"),
+      find("h4", haiku, "src/b.mjs"), read("h5", haiku, "src/c.mjs"),
+    ], helperEffort);
+    const { saved } = recordSession(root, { transcript: file });
+    // The pool's misses took 0.75 turns each against 0.25 for its hits: half a Haiku turn of 1M tokens.
+    assert.deepEqual([saved.helpers, saved.groups.map((g) => g.measured)], [0.25, [false]], name);
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("a session's hit rate counts the lookups of its helpers", () => {

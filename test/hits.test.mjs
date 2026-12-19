@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, utimesSync, writ
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { assess, fellShort, recordSession, scoredSearches, sinceFit, transcriptsOf } from "../src/hits.mjs";
+import { find } from "../src/find.mjs";
 import { openIndex, refresh } from "../src/store.mjs";
 
 const short = (n, fields) => ({ session: `s${n}`, scored: 10, hits: 5, misses: [], ...fields });
@@ -418,6 +419,23 @@ test("assess leaves out misses recorded for files the index can never hold", () 
   const report = assess(db, root);
   db.close();
   assert.deepEqual({ misses: report.misses, suggestions: report.suggestions }, { misses: 0, suggestions: [] });
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("assess answers a file ranked past the answer's end with advice on the find call, not the config", () => {
+  const root = repoFittedAt(new Date());
+  mkdirSync(join(root, "src"));
+  for (let i = 0; i < 20; i += 1) writeFileSync(join(root, "src", `w${i}.mjs`), `export function report${i}() {}\n`);
+  execFileSync("git", ["add", "."], { cwd: root });
+  const db = openIndex(root);
+  refresh(db, root);
+  const wanted = find(db, { query: "report", limit: 200 })[13].path;
+  writeFileSync(join(root, ".findwright", "hits.jsonl"),
+    `${JSON.stringify(short(1, { misses: [{ query: "report", tool: "find", wanted }] }))}\n`);
+  const report = assess(db, root);
+  db.close();
+  const advice = report.suggestions.map(({ change, limit }) => ({ change, limit }));
+  assert.deepEqual(advice, [{ change: "query", limit: 14 }]);
   rmSync(root, { recursive: true, force: true });
 });
 
