@@ -428,7 +428,7 @@ jobs:
 
         You work alone and this is a one-shot session: the moment you end your turn it is over and nothing else runs. Never delegate to helper agents, never schedule a wake-up, never wait for anything. Read the diff file by file in this turn and return your review before you stop.
 
-        You post nothing and change nothing: return the review as structured output, in `review` (at most 60,000 characters), which the workflow posts on the PR as you wrote it. Its first line is exactly `## Deep review`. Its last line is the verdict alone: `🟢 LGTM` only when the review is fully clean (no caveats, no nits, no non-blocking findings), otherwise `🔴 Blocking — <one-line reason>`. In a clean review, 🔴 and the word Blocking appear only inside inline backticks on the same line (a line inside a fenced code block counts like any other), since the gate blocks on lines like `**🔴 …**`, `- 🔴 x`, `### Blocking issues` or `**Verdict:** blocking` wherever they sit, and on any 🔴 on the last line, backticks or not, so a 🟢 verdict line holds no 🔴 at all. If the diff shows a file as binary, Read that file in full in the working folder (for the base-copy paths above, `git show HEAD:<path>` instead), since a NUL byte or the PR's own .gitattributes can make a diff hide a code file that way.
+        You post nothing and change nothing: return the review as structured output, in `review` (at most 60,000 characters), which the workflow posts on the PR as you wrote it. Its first line is exactly `## Deep review`. Its last line is the verdict alone: `🟢 LGTM` only when the review is fully clean (no caveats, no nits, no non-blocking findings), otherwise `🔴 Blocking — <one-line reason>`. In a clean review, 🔴 and the word Blocking appear only inside inline backticks on the same line (a line inside a fenced code block counts like any other, and in a table row a pipe inside backticks still ends the cell, so a 🔴 at the start of the cell after it counts: keep 🔴 out of table rows, and a line right after a table, up to the next blank line, is a row of it too), since the gate blocks on lines like `**🔴 …**`, `- 🔴 x`, `### Blocking issues` or `**Verdict:** blocking` wherever they sit, and on any 🔴 on the last line, backticks or not, so a 🟢 verdict line holds no 🔴 at all. If the diff shows a file as binary, Read that file in full in the working folder (for the base-copy paths above, `git show HEAD:<path>` instead), since a NUL byte or the PR's own .gitattributes can make a diff hide a code file that way.
     steps:
       # GitHub sets runner.environment to self-hosted on any self-hosted
       # runner, whatever its labels. Such a machine keeps files and processes
@@ -1324,29 +1324,31 @@ jobs:
 
           # The CLI acts on config it finds in its working folder, and the PR
           # controls those files: like the routine tier, run it in a worktree
-          # of the PR's head whose config comes from the base commit. A path the
-          # base holds that cannot be restored, even on a second try without
-          # hooks, leaves the review to the action steps, as the action itself
-          # stops then: the reviewer never runs without the base's copy.
+          # of the PR's head whose config comes from the base commit. Git runs
+          # no hooks while it builds the copy, so no hook the PR controls runs
+          # with the key in reach, and the attributes override above keeps the
+          # PR's .gitattributes from changing the restored files. A path the
+          # base holds that cannot be restored leaves the review to the action
+          # steps, as the action itself stops then: the reviewer never runs
+          # without the base's copy.
           wt="$RUNNER_TEMP/credits-deep-review"
           cleanup() {
             git worktree remove --force "$wt" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
-          git worktree add --quiet --detach "$wt" "$HEAD_SHA"
+          git -c core.hooksPath=/dev/null worktree add --quiet --detach "$wt" "$HEAD_SHA"
           if ! git -C "$wt" rev-parse --verify --quiet "$BASE_SHA^{commit}" >/dev/null; then
             echo "::warning::The base commit $BASE_SHA cannot be read: the deep review runs on the action's attempts"
             exit 1
           fi
           for p in .claude .mcp.json .claude.json .gitmodules .ripgreprc CLAUDE.md CLAUDE.local.md AGENTS.md .husky; do
             rm -rf "${wt:?}/$p"
-            if ! listed=$(git -C "$wt" --literal-pathspecs ls-tree --name-only "$BASE_SHA" -- "$p"); then
+            if ! listed=$(git -C "$wt" --literal-pathspecs ls-tree -r --name-only "$BASE_SHA" -- "$p"); then
               echo "::warning::$p could not be read on the base commit: the deep review runs on the action's attempts"
               exit 1
             fi
             [ -n "$listed" ] || continue
-            if ! git -C "$wt" checkout "$BASE_SHA" -- "$p" 2>/dev/null \
-              && ! git -C "$wt" -c core.hooksPath=/dev/null checkout "$BASE_SHA" -- "$p"; then
+            if ! git -C "$wt" -c core.hooksPath=/dev/null checkout "$BASE_SHA" -- "$p"; then
               echo "::warning::$p could not be restored from the base commit: the deep review runs on the action's attempts"
               exit 1
             fi

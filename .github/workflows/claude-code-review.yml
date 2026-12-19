@@ -341,8 +341,8 @@ jobs:
           # that are not UTF-8 become \xNN escapes, so the script, which
           # decodes names strictly, never fails on a name.
           git -c core.quotePath=false diff --text --no-ext-diff --no-textconv \
-            --ignore-submodules=none "origin/$BASE...HEAD" > "$gate/pr.diff"
-          git diff -z --no-renames --name-only --ignore-submodules=none "origin/$BASE...HEAD" \
+            --ignore-submodules=none "refs/remotes/origin/$BASE...HEAD" > "$gate/pr.diff"
+          git diff -z --no-renames --name-only --ignore-submodules=none "refs/remotes/origin/$BASE...HEAD" \
             | python3 -I -c 'import sys; sys.stdout.buffer.write(b"".join(n.decode("utf-8", "backslashreplace").replace("\r", " ").replace("\n", " ").encode() + b"\n" for n in sys.stdin.buffer.read().split(b"\0") if n))' \
             > "$gate/files.txt"
           # A base branch from before the project triggers (a cascade into a
@@ -455,8 +455,8 @@ jobs:
           mkdir -p "$gate/checks" "$gate/out"
           # The diff and name list Project triggers reads.
           git -c core.quotePath=false diff --text --no-ext-diff --no-textconv \
-            --ignore-submodules=none "origin/$BASE...HEAD" > "$gate/pr.diff"
-          git diff -z --no-renames --name-only --ignore-submodules=none "origin/$BASE...HEAD" \
+            --ignore-submodules=none "refs/remotes/origin/$BASE...HEAD" > "$gate/pr.diff"
+          git diff -z --no-renames --name-only --ignore-submodules=none "refs/remotes/origin/$BASE...HEAD" \
             | python3 -I -c 'import sys; sys.stdout.buffer.write(b"".join(n.decode("utf-8", "backslashreplace").replace("\r", " ").replace("\n", " ").encode() + b"\n" for n in sys.stdin.buffer.read().split(b"\0") if n))' \
             > "$gate/files.txt"
           : > "$gate/checks.txt"
@@ -634,8 +634,8 @@ jobs:
           script=$(find "$gate/checks" -type f -name bindwright_templates.py | head -n 1)
           [ -n "$script" ] || exit 0
           git -c core.quotePath=false diff --text --no-ext-diff --no-textconv \
-            --ignore-submodules=none "origin/$BASE...HEAD" > "$gate/pr.diff"
-          git diff -z --no-renames --name-only --ignore-submodules=none "origin/$BASE...HEAD" \
+            --ignore-submodules=none "refs/remotes/origin/$BASE...HEAD" > "$gate/pr.diff"
+          git diff -z --no-renames --name-only --ignore-submodules=none "refs/remotes/origin/$BASE...HEAD" \
             | python3 -I -c 'import sys; sys.stdout.buffer.write(b"".join(n.decode("utf-8", "backslashreplace").replace("\r", " ").replace("\n", " ").encode() + b"\n" for n in sys.stdin.buffer.read().split(b"\0") if n))' \
             > "$gate/files.txt"
           # As in Project pre-screen: only the first 4001 bytes of the output
@@ -724,7 +724,7 @@ jobs:
 
         The review runs on the base branch's config, so in your working folder the top-level `.claude/`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`, `.claude.json`, `.gitmodules`, `.ripgreprc`, `AGENTS.md` and `.husky/` hold the base branch's copies: read the PR's version of any of those with `git show HEAD:<path>`, never with Read.
 
-        Then read the PR diff once for the full context with local git: `git diff origin/${{ github.event.pull_request.base.ref }}...HEAD` (add `-- <path>` for one file). Not `gh pr diff`: it fails with HTTP 406 on PRs past 300 files, and the checkout you are in already has the full history. If the diff shows a file as binary (the pre-screen's `BINARY_IN_DIFF` names them), Read that file in full (for the base-config paths above, `git show HEAD:<path>` instead): a single NUL byte makes git hide a code file that way.
+        Then read the PR diff once for the full context with local git: `git diff refs/remotes/origin/${{ github.event.pull_request.base.ref }}...HEAD` (add `-- <path>` for one file). Not `gh pr diff`: it fails with HTTP 406 on PRs past 300 files, and the checkout you are in already has the full history. If the diff shows a file as binary (the pre-screen's `BINARY_IN_DIFF` names them), Read that file in full (for the base-config paths above, `git show HEAD:<path>` instead): a single NUL byte makes git hide a code file that way.
 
         **Trust the pre-screen.** Do NOT re-run the mechanical checks it already ran (the AI-attribution scan and the project's own checks). Read architecture-critical files in full (with `git show HEAD:<path>` for the base-config paths above); use `git diff` once for the diff; spend remaining turns on judgment work — architectural invariants, semantic regressions, contract drift. The allowlist is `gh pr view/diff/checks`, `gh issue view`, `gh run view/list`, `git diff`, `git log`, `git show` and Read, sized for this contract — `cat`, `grep`, `wc`, `head` and `gh api` will be denied. You post nothing and apply no label: the workflow posts what you return.
 
@@ -773,7 +773,7 @@ jobs:
         - `Blocking` or `Blocking — must fix` (missing 🔴 prefix)
         - `🟢 LGTM with caveats` / `🟢 LGTM — minor nit` (caveats forbidden; the binary rule below forces 🔴)
         - Any verdict line followed by trailing prose (`🟢 LGTM, ship it!` — must be the FINAL line, nothing after)
-        - A 🟢 review that writes 🔴 or the word `Blocking` outside inline backticks (`### Blocking issues`, `**Blocking:** none`, `**🔴 …**`, `1. 🔴 Blocking …`): the gate blocks on lines like these wherever they sit, and on any 🔴 on the last line, backticks or not, so a 🟢 verdict line holds no 🔴 at all. A clean review writes neither except inside inline backticks on the same line; a line inside a fenced code block counts like any other
+        - A 🟢 review that writes 🔴 or the word `Blocking` outside inline backticks (`### Blocking issues`, `**Blocking:** none`, `**🔴 …**`, `1. 🔴 Blocking …`): the gate blocks on lines like these wherever they sit, and on any 🔴 on the last line, backticks or not, so a 🟢 verdict line holds no 🔴 at all. A clean review writes neither except inside inline backticks on the same line; a line inside a fenced code block counts like any other; in a table row a pipe inside backticks still ends the cell, so a 🔴 at the start of the cell after it counts: keep 🔴 out of table rows, and a line right after a table, up to the next blank line, is a row of it too
 
         **Self-check immediately before returning:** Look at the literal last line of your draft review. Does it start with `🟢` or `🔴`? If not — STOP, fix the line, re-check. The single most common review-quality failure on this repo is posting `LGTM` without the emoji, which blocks otherwise-clean PRs from merging.
 
@@ -832,7 +832,7 @@ jobs:
         - `Blocking` / `Blocking — must fix` (missing 🔴 prefix)
         - `🟢 LGTM with caveats` / `🟢 LGTM — minor nit` (caveats forbidden; the binary rule forces 🔴)
         - Any verdict line followed by trailing prose (must be the FINAL line, nothing after)
-        - A 🟢 review that writes 🔴 or the word `Blocking` outside inline backticks (`### Blocking issues`, `**Blocking:** none`, `**🔴 …**`, `1. 🔴 Blocking …`): the gate blocks on lines like these wherever they sit, and on any 🔴 on the last line, backticks or not, so a 🟢 verdict line holds no 🔴 at all. A clean review writes neither except inside inline backticks on the same line; a line inside a fenced code block counts like any other
+        - A 🟢 review that writes 🔴 or the word `Blocking` outside inline backticks (`### Blocking issues`, `**Blocking:** none`, `**🔴 …**`, `1. 🔴 Blocking …`): the gate blocks on lines like these wherever they sit, and on any 🔴 on the last line, backticks or not, so a 🟢 verdict line holds no 🔴 at all. A clean review writes neither except inside inline backticks on the same line; a line inside a fenced code block counts like any other; in a table row a pipe inside backticks still ends the cell, so a 🔴 at the start of the cell after it counts: keep 🔴 out of table rows, and a line right after a table, up to the next blank line, is a row of it too
 
         **Self-check before you finish:** look at the literal last line of your review. Does it start with 🟢 or 🔴? If not — STOP, fix it, re-check. A missing-emoji verdict fails the deep gate closed and blocks an otherwise-clean PR.
 
@@ -968,13 +968,13 @@ jobs:
           # --ignore-submodules=none: its .gitmodules could set `ignore = all`
           # on a submodule under a trigger folder and hide it from both lists.
           git -c core.quotePath=false diff --text --no-ext-diff --no-textconv \
-            --ignore-submodules=none "origin/$BASE...HEAD" > "$RUNNER_TEMP/pr_diff.txt"
+            --ignore-submodules=none "refs/remotes/origin/$BASE...HEAD" > "$RUNNER_TEMP/pr_diff.txt"
           git diff -z --no-renames --name-only --ignore-submodules=none \
-            "origin/$BASE...HEAD" > "$RUNNER_TEMP/changed_files.txt"
+            "refs/remotes/origin/$BASE...HEAD" > "$RUNNER_TEMP/changed_files.txt"
           # Without --text, as the reviewer's own `git diff` runs: "-" counts
           # mark the files it will show as binary.
           git diff -z --no-renames --diff-filter=d --numstat --ignore-submodules=none \
-            "origin/$BASE...HEAD" > "$RUNNER_TEMP/numstat.txt"
+            "refs/remotes/origin/$BASE...HEAD" > "$RUNNER_TEMP/numstat.txt"
           # The project's review guide, from the gate's commit (the base, or
           # the default branch when the base predates the gate) so the PR
           # cannot rewrite the guide its own review follows. No guide, no
@@ -1787,26 +1787,28 @@ jobs:
           # review action, run it in a copy of the checkout whose config comes
           # from the base branch; the checkout itself stays as it is for the
           # fallback steps. `--setting-sources user --strict-mcp-config` below
-          # also keeps the restored project settings from loading. A path the
-          # base holds that cannot be restored, even on a second try without
-          # hooks, leaves the review to the action steps, as the action itself
-          # stops then: the reviewer never runs without the base's copy.
+          # also keeps the restored project settings from loading. Git runs no
+          # hooks while it builds the copy, so no hook the PR controls runs
+          # with the key in reach, and the attributes override above keeps the
+          # PR's .gitattributes from changing the restored files. A path the
+          # base holds that cannot be restored leaves the review to the action
+          # steps, as the action itself stops then: the reviewer never runs
+          # without the base's copy.
           wt="$RUNNER_TEMP/credits-review"
           trap 'git worktree remove --force "$wt" >/dev/null 2>&1 || true' EXIT
-          git worktree add --quiet --detach "$wt" HEAD
-          if ! git -C "$wt" rev-parse --verify --quiet "origin/$BASE_REF^{commit}" >/dev/null; then
+          git -c core.hooksPath=/dev/null worktree add --quiet --detach "$wt" HEAD
+          if ! git -C "$wt" rev-parse --verify --quiet "refs/remotes/origin/$BASE_REF^{commit}" >/dev/null; then
             echo "::warning::The base branch $BASE_REF cannot be read: the review runs on the action's attempts"
             exit 1
           fi
           for p in .claude .mcp.json .claude.json .gitmodules .ripgreprc CLAUDE.md CLAUDE.local.md AGENTS.md .husky; do
             rm -rf "${wt:?}/$p"
-            if ! listed=$(git -C "$wt" --literal-pathspecs ls-tree --name-only "origin/$BASE_REF" -- "$p"); then
+            if ! listed=$(git -C "$wt" --literal-pathspecs ls-tree -r --name-only "refs/remotes/origin/$BASE_REF" -- "$p"); then
               echo "::warning::$p could not be read on the base branch: the review runs on the action's attempts"
               exit 1
             fi
             [ -n "$listed" ] || continue
-            if ! git -C "$wt" checkout "origin/$BASE_REF" -- "$p" 2>/dev/null \
-              && ! git -C "$wt" -c core.hooksPath=/dev/null checkout "origin/$BASE_REF" -- "$p"; then
+            if ! git -C "$wt" -c core.hooksPath=/dev/null checkout "refs/remotes/origin/$BASE_REF" -- "$p"; then
               echo "::warning::$p could not be restored from the base branch: the review runs on the action's attempts"
               exit 1
             fi
@@ -2545,7 +2547,7 @@ jobs:
           - `Blocking` / `Blocking — must fix` (missing 🔴 prefix)
           - `🟢 LGTM with caveats` / `🟢 LGTM — minor nit` (caveats forbidden; the binary rule forces 🔴)
           - Any verdict line followed by trailing prose (must be the FINAL line, nothing after)
-          - A 🟢 review that writes 🔴 or the word `Blocking` outside inline backticks (`### Blocking issues`, `**Blocking:** none`, `**🔴 …**`, `1. 🔴 Blocking …`): the gate blocks on lines like these wherever they sit, and on any 🔴 on the last line, backticks or not, so a 🟢 verdict line holds no 🔴 at all. A clean review writes neither except inside inline backticks on the same line; a line inside a fenced code block counts like any other
+          - A 🟢 review that writes 🔴 or the word `Blocking` outside inline backticks (`### Blocking issues`, `**Blocking:** none`, `**🔴 …**`, `1. 🔴 Blocking …`): the gate blocks on lines like these wherever they sit, and on any 🔴 on the last line, backticks or not, so a 🟢 verdict line holds no 🔴 at all. A clean review writes neither except inside inline backticks on the same line; a line inside a fenced code block counts like any other; in a table row a pipe inside backticks still ends the cell, so a 🔴 at the start of the cell after it counts: keep 🔴 out of table rows, and a line right after a table, up to the next blank line, is a row of it too
 
           **Self-check before you finish:** look at the literal last line of your review. Does it start with 🟢 or 🔴? If not — STOP, fix it, re-check. A missing-emoji verdict fails the deep gate closed and blocks an otherwise-clean PR.
 
