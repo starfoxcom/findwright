@@ -1,5 +1,10 @@
 # The checks a cloud session runs before it ends its turn: one shell command per line, run from
 # the project folder in this order. Each line runs exactly as written, so it needs no escaping.
+# A cloud session runs on Linux, so leave out a command that cannot run there (one CI runs only
+# on Windows or macOS, or one that needs a Windows-only tool), with a comment saying why. Put any
+# setup or code generation the checks need first, in the order CI runs it. The whole list has
+# 30 minutes, so keep slow suites to the part that fits. A lint, type check or test command
+# added to the project later goes here too.
 # Blank lines and lines starting with # are skipped, and so is a line that still holds a setup
 # placeholder in double braces.
 npm test
