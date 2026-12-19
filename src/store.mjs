@@ -4,7 +4,7 @@
 // answers always match the working tree.
 
 import { DatabaseSync } from "node:sqlite";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { fromRules, isObject, normalRule, strings } from "./rules.mjs";
@@ -308,41 +308,36 @@ function generatedFiles(root, paths) {
   const key = attributesKey(root, paths);
   if (key === null) return new Set();
   if (key === lastGenerated.key) return lastGenerated.files;
-  lastGenerated = { key, files: markedGenerated(root, paths) };
-  return lastGenerated.files;
-}
-
-function markedGenerated(root, paths) {
   const output = execFileSync("git", ["check-attr", "-z", "--stdin", "linguist-generated"],
     { cwd: root, input: paths.join("\0"), maxBuffer: GIT_LIST_MAX_BYTES }).toString("utf8").split("\0");
   const files = new Set();
   for (let at = 0; at + 2 < output.length; at += 3) {
     if (output[at + 2] === "set" || output[at + 2] === "true") files.add(output[at]);
   }
+  lastGenerated = { key, files };
   return files;
 }
 
-// The paths git's ignore rules match. A file git tracks is never ignored, as `listFiles` lists it.
-// git exits with 1 when it matches none.
-function gitIgnored(root, paths) {
-  const run = spawnSync("git", ["check-ignore", "-z", "--stdin"],
-    { cwd: root, input: paths.join("\0"), maxBuffer: GIT_LIST_MAX_BYTES });
-  if (run.status !== 0 && run.status !== 1) throw new Error(`git check-ignore failed in ${root}`);
-  return new Set(run.stdout.toString("utf8").split("\0").filter(Boolean));
-}
+// Windows paths ignore letter case, so an open may spell a listed file another way.
+const pathKey = (path) => (process.platform === "win32" ? path.toLowerCase() : path);
+
+const isFileAt = (root, path) => {
+  try {
+    return statSync(join(root, path)).isFile();
+  } catch {
+    return false;
+  }
+};
 
 /**
- * The paths among `paths`, relative to `root`, that the index can never hold under `config`, by the
- * rules `listFiles` follows: ones git ignores or a .gitattributes file marks generated, unless an
- * include takes them in, and ones an exclude or the secret-file rule leaves out.
+ * The paths among `paths`, relative to `root`, that the index can never hold under `config`: files
+ * that exist but `listFiles` leaves out, such as git-ignored or generated ones. A path with no file
+ * behind it is not among them, since nothing shows what the index would make of it.
  */
 export function unindexable(root, config, paths) {
   if (!paths.length) return new Set();
-  const ignored = gitIgnored(root, paths);
-  const generated = markedGenerated(root, paths);
-  const include = (config.include ?? []).filter(insideRepo);
-  return new Set(paths.filter((path) => isSecretFile(path) || matchesAny(path, config.exclude ?? [])
-    || ((ignored.has(path) || generated.has(path)) && !matchesAny(path, include))));
+  const listed = new Set(listFiles(root, config).map(pathKey));
+  return new Set(paths.filter((path) => !listed.has(pathKey(path)) && isFileAt(root, path)));
 }
 
 // The files git lists, less those marked generated; an include can still take one back in.

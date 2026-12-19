@@ -357,14 +357,41 @@ test("assess gives a regex miss its own cause and no find limit to raise", () =>
   rmSync(root, { recursive: true, force: true });
 });
 
-// A repo that ignores notes/ and marks gen/ generated, with `config` as its FindWright config.
+// A repo that ignores notes/ and marks gen/ generated, with `config` as its FindWright config and
+// a file in each place the tests open.
 function repoKeepingOut(config = {}) {
   const root = repoFittedAt(new Date());
   writeFileSync(join(root, ".gitignore"), "notes/\n");
   writeFileSync(join(root, ".gitattributes"), "gen/** linguist-generated\n");
   writeFileSync(join(root, ".findwright", "config.json"), JSON.stringify({ rules: [], ...config }));
+  for (const path of ["notes/handoff.md", "gen/out.js", "src/skip.mjs", "src/b.mjs"]) {
+    mkdirSync(join(root, path, ".."), { recursive: true });
+    writeFileSync(join(root, path), "export const plain = 1;\n");
+  }
   return root;
 }
+
+test("an open through a linked folder, which git refuses to check, leaves the other opens' check alone", (t) => {
+  const root = repoKeepingOut();
+  const outside = mkdtempSync(join(tmpdir(), "findwright-outside-"));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  });
+  writeFileSync(join(outside, "deep.mjs"), "export const plain = 1;\n");
+  try {
+    symlinkSync(outside, join(root, "linked"), "junction");
+  } catch {
+    t.skip("this system does not let the test make a linked folder");
+    return;
+  }
+  // The linked open comes before any search, so it scores nothing itself.
+  const steps = [["1", "Read", { file_path: join(root, "linked", "deep.mjs") }],
+    ["2", "mcp__findwright__find", { query: "q" }, "src/a.mjs\n"],
+    ["3", "Read", { file_path: join(root, "notes", "handoff.md") }],
+    ["4", "Read", { file_path: join(root, "src", "b.mjs") }]];
+  assert.deepEqual(scoredOf(root, steps), [{ hit: false, wanted: "src/b.mjs" }]);
+});
 
 test("a first open of a file the index can never hold leaves the run to the next open", () => {
   const cases = [
