@@ -367,7 +367,8 @@ test("assess answers a file ranked past the answer's end with advice on the find
     `${JSON.stringify(short(1, { misses: [{ query: "report", tool: "find", wanted }] }))}\n`);
   const report = assess(db, root);
   db.close();
-  assert.deepEqual(report.suggestions.map(({ change, limit }) => ({ change, limit })), [{ change: "query", limit: 14 }]);
+  const advice = report.suggestions.map(({ change, limit }) => ({ change, limit }));
+  assert.deepEqual(advice, [{ change: "query", limit: 14 }]);
   rmSync(root, { recursive: true, force: true });
 });
 

@@ -1,7 +1,8 @@
 // FindWright's own hit rate. A run of searches scores when the session next opens a project file
 // it had not opened before, within a few tool calls: a hit when a search of the run named it.
 // Each session's figure is appended to .findwright/hits.jsonl; `assess` reads the
-// misses back and says why they missed and what config change would help.
+// misses back and says why they missed and what would help: a config change, or advice on the
+// search call where the config has no setting.
 
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -477,8 +478,9 @@ function diagnose(db, miss, model) {
 const extensionOf = (path) => (path.match(/\.[^./]+$/)?.[0] ?? path.replace(/^.*\//, ""));
 
 /**
- * The misses of the recorded sessions, sorted by cause, with the config changes
- * that would address them. Nothing is changed: the person decides. A miss recorded for a file
+ * The misses of the recorded sessions, sorted by cause, with the changes that would address them:
+ * config changes, or advice on the search call where the config has no setting. Nothing is
+ * changed: the person decides. A miss recorded for a file
  * outside the repo, a catalogued repo's included, is left out, since this repo's index can never
  * hold it.
  */
