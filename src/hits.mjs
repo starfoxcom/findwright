@@ -10,7 +10,9 @@ import { find } from "./find.mjs";
 import { fileIncludes, linesOf } from "./lines.mjs";
 import { absoluteOr, claudeConfigDir } from "./paths.mjs";
 import { searchBudget, sessionPattern } from "./query.mjs";
-import { checkOwnFolder, configChangedAt, globFilter, readText, realInside, UNREADABLE } from "./store.mjs";
+import {
+  checkOwnFolder, configChangedAt, globFilter, readConfig, readText, realInside, unindexable, UNREADABLE,
+} from "./store.mjs";
 import { estimateSaving, helperTranscripts, mergeGroups, searchGroups } from "./savings.mjs";
 
 const SEARCH_TOOL = /^mcp__findwright__(find|search)$/;
@@ -266,6 +268,21 @@ function scoreRun(run, wanted, open) {
   };
 }
 
+// The files a session opened that a repo's index can never hold, asked of git once per repo for
+// every open of the session. When git cannot answer, no file is left out.
+function unindexableOpens(sessionCalls) {
+  const inputs = sessionCalls.filter((call) => SCORED_OPENS.has(call.name))
+    .map((call) => call.input[OPEN_TOOLS[call.name]]).filter((input) => typeof input === "string" && input);
+  const byRepo = new Map();
+  return (repo) => {
+    if (!byRepo.has(repo)) {
+      const paths = [...new Set(inputs.map((input) => relativeTo(repo, input)).filter(Boolean))];
+      byRepo.set(repo, orElse(() => unindexable(repo, readConfig(repo), paths), new Set()));
+    }
+    return byRepo.get(repo);
+  };
+}
+
 /**
  * The session's scored lookups in order: `[{ at, hit, bytes, query, tool, wanted, from, to }]`. A
  * lookup is a run of searches, each within WINDOW calls of the last, scored by the first open of
@@ -273,7 +290,8 @@ function scoreRun(run, wanted, open) {
  * catalogued repo that a search of the run ran in is scored by those searches, and its lookup
  * carries `repo`, that repo's folder. A file the
  * session already opened or wrote scores nothing, and neither does a file that a run of complete
- * regex answers left out and was not looking for (`lookedFor`). `at` is when the run
+ * regex answers left out and was not looking for (`lookedFor`), or one the repo's index can never
+ * hold, such as a git-ignored note, which leaves the run to the next open. `at` is when the run
  * started (null without a timestamp); `bytes` is the UTF-8 size of the answer that scored it,
  * capped at ANSWER_BYTES; `tool` is the kind of search that answer came from, `find` or `search`;
  * `from` and `to` are the ids of the responses that started the run and opened the file.
@@ -285,6 +303,7 @@ export function scoredSearches(transcript, root, { helper = false } = {}) {
   let callsSinceSearch = 0;
   const sessionCalls = calls(transcript, { helper });
   const changes = changesByFile(root, sessionCalls);
+  const cannotIndex = unindexableOpens(sessionCalls);
   for (const [index, call] of sessionCalls.entries()) {
     // Every call, a search included, past WINDOW calls after the run's last search ends the run.
     if (run.length && ++callsSinceSearch > WINDOW) run = [];
@@ -301,7 +320,7 @@ export function scoredSearches(transcript, root, { helper = false } = {}) {
     opened.add(file);
     // An open where none of the run's searches ran leaves the run to the open it was looking for.
     const place = placeOfOpen(run, root, input);
-    if (!place?.searches.length || !isFirstOpen) continue;
+    if (!place?.searches.length || !isFirstOpen || cannotIndex(place.root).has(place.path)) continue;
     // An edit as the first open changed the file too, so it counts as a change from the open on.
     const isChangedFromOpen = (changes.get(openKey(place.root, place.path)) ?? []).some((at) => at >= index);
     if (lookedFor(place.searches, place.path, () => knownLines(call, place, isChangedFromOpen))) {
@@ -480,13 +499,16 @@ const extensionOf = (path) => (path.match(/\.[^./]+$/)?.[0] ?? path.replace(/^.*
 /**
  * The misses of the recorded sessions, sorted by cause, with the changes that would address them:
  * config changes, or advice on the search call where the config has no setting. Nothing is
- * changed: the person decides. A miss recorded for a file
- * outside the repo, a catalogued repo's included, is left out, since this repo's index can never
- * hold it.
+ * changed: the person decides. A miss recorded for a file outside the repo, a catalogued repo's
+ * included, is left out, since this repo's index can never hold it, and so is one for a file the
+ * index leaves out, such as a git-ignored note.
  */
 export function assess(db, root, model = null) {
-  const misses = history(root).flatMap((h) => h.misses)
+  const inside = history(root).flatMap((h) => h.misses)
     .filter((m) => m.repo === undefined && isInsideRepo(String(m.wanted ?? "")));
+  const wanted = [...new Set(inside.map((m) => String(m.wanted)))];
+  const cannotHold = orElse(() => unindexable(root, readConfig(root), wanted), new Set());
+  const misses = inside.filter((m) => !cannotHold.has(String(m.wanted)));
   const causes = misses.map((m) => ({ ...m, ...diagnose(db, m, model) }));
   const count = (reason) => causes.filter((c) => c.reason === reason);
   const suggestions = [];
