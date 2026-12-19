@@ -133,11 +133,14 @@ function measured(group) {
 }
 
 // A miss's extra cost for a group with too few misses of its own: the extra turns the pooled
-// groups measured, with their average tokens per turn, priced at this group's model.
+// groups measured, with their average tokens per turn, priced at this group's model. The groups at
+// the same effort are the source once they hold MIN_OWN_MISSES misses, the bar a group's own
+// measure meets; otherwise every group is.
 function borrowed(model, effort, pooled) {
   const all = Object.values(pooled);
-  const source = [all.filter((g) => g.effort === effort), all].map(summed).find((g) => g.misses.count);
-  if (!source) return 0;
+  const sameEffort = summed(all.filter((g) => g.effort === effort));
+  const source = hasOwnMeasure(sameEffort) ? sameEffort : summed(all);
+  if (!source.misses.count) return 0;
   const extraTurns = Math.max(0, perSearch(source.misses, "turns") - perSearch(source.hits, "turns"));
   const turns = source.misses.turns;
   const perTurn = Object.fromEntries(TOKEN_CLASSES.map((c) => [c, turns ? source.misses.tokens[c] / turns : 0]));

@@ -41,13 +41,14 @@ function repo() {
   return root;
 }
 
-// A session transcript at `<root>/<name>.jsonl`, with one helper whose transcript holds `helperSteps`.
-function session(root, name, steps, helperSteps = null) {
+// A session transcript at `<root>/<name>.jsonl`, with one helper whose transcript holds
+// `helperSteps`, run at `helperEffort`.
+function session(root, name, steps, helperSteps = null, helperEffort = "high") {
   const file = join(root, `${name}.jsonl`);
   transcript(file, steps);
   if (helperSteps) {
     mkdirSync(join(root, name, "subagents"), { recursive: true });
-    transcript(join(root, name, "subagents", "agent-1.jsonl"), helperSteps, { sidechain: true });
+    transcript(join(root, name, "subagents", "agent-1.jsonl"), helperSteps, { sidechain: true, effort: helperEffort });
   }
   return file;
 }
@@ -112,19 +113,21 @@ test("a group measures its own miss cost only from ten misses on", () => {
 });
 
 test("a helper group whose few misses cost less than its hits still saves", () => {
-  const root = repo();
-  session(root, "earlier", [
-    ...["a", "b", "c"].flatMap((f) => [find(`h${f}`, opus, `src/${f}.mjs`), read(`o${f}`, opus, `src/${f}.mjs`)]),
-    ...misses("m", opus, 3),
-  ]);
-  const file = session(root, "now", [read("r1", opus, "src/x.mjs")], [
-    find("h1", haiku, "src/a.mjs"), grep("h2", haiku, MILLION), read("h3", haiku, "src/a.mjs"),
-    find("h4", haiku, "src/b.mjs"), read("h5", haiku, "src/c.mjs"),
-  ]);
-  const { saved } = recordSession(root, { transcript: file });
-  // The pool's misses took 0.75 turns each against 0.25 for its hits: half a Haiku turn of 1M tokens.
-  assert.deepEqual([saved.helpers, saved.groups.map((g) => g.measured)], [0.25, [false]]);
-  rmSync(root, { recursive: true, force: true });
+  for (const [name, helperEffort] of [["at the main session's effort", "high"], ["alone at its effort", "low"]]) {
+    const root = repo();
+    session(root, "earlier", [
+      ...["a", "b", "c"].flatMap((f) => [find(`h${f}`, opus, `src/${f}.mjs`), read(`o${f}`, opus, `src/${f}.mjs`)]),
+      ...misses("m", opus, 3),
+    ]);
+    const file = session(root, "now", [read("r1", opus, "src/x.mjs")], [
+      find("h1", haiku, "src/a.mjs"), grep("h2", haiku, MILLION), read("h3", haiku, "src/a.mjs"),
+      find("h4", haiku, "src/b.mjs"), read("h5", haiku, "src/c.mjs"),
+    ], helperEffort);
+    const { saved } = recordSession(root, { transcript: file });
+    // The pool's misses took 0.75 turns each against 0.25 for its hits: half a Haiku turn of 1M tokens.
+    assert.deepEqual([saved.helpers, saved.groups.map((g) => g.measured)], [0.25, [false]], name);
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("a session's hit rate counts the lookups of its helpers", () => {
