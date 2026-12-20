@@ -59,6 +59,42 @@ concurrency:
   group: claude-review-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+# Every git call in every job runs with hooks off, so a hook in the runner's own git
+# config never runs inside a PR's tree with the job's tokens in reach: core.hooksPath
+# covers the hooks folder, and hook.<event>.enabled covers hooks defined in git config
+# from Git 2.55. Git 2.54 runs hooks defined in config but has no switch for them, so
+# keep a runner on 2.54 free of them; older Git ignores the key.
+env:
+  GIT_CONFIG_COUNT: "14"
+  GIT_CONFIG_KEY_0: core.hooksPath
+  GIT_CONFIG_VALUE_0: /dev/null
+  GIT_CONFIG_KEY_1: hook.pre-commit.enabled
+  GIT_CONFIG_VALUE_1: "false"
+  GIT_CONFIG_KEY_2: hook.pre-merge-commit.enabled
+  GIT_CONFIG_VALUE_2: "false"
+  GIT_CONFIG_KEY_3: hook.prepare-commit-msg.enabled
+  GIT_CONFIG_VALUE_3: "false"
+  GIT_CONFIG_KEY_4: hook.commit-msg.enabled
+  GIT_CONFIG_VALUE_4: "false"
+  GIT_CONFIG_KEY_5: hook.post-commit.enabled
+  GIT_CONFIG_VALUE_5: "false"
+  GIT_CONFIG_KEY_6: hook.pre-rebase.enabled
+  GIT_CONFIG_VALUE_6: "false"
+  GIT_CONFIG_KEY_7: hook.post-checkout.enabled
+  GIT_CONFIG_VALUE_7: "false"
+  GIT_CONFIG_KEY_8: hook.post-merge.enabled
+  GIT_CONFIG_VALUE_8: "false"
+  GIT_CONFIG_KEY_9: hook.pre-push.enabled
+  GIT_CONFIG_VALUE_9: "false"
+  GIT_CONFIG_KEY_10: hook.reference-transaction.enabled
+  GIT_CONFIG_VALUE_10: "false"
+  GIT_CONFIG_KEY_11: hook.pre-auto-gc.enabled
+  GIT_CONFIG_VALUE_11: "false"
+  GIT_CONFIG_KEY_12: hook.post-rewrite.enabled
+  GIT_CONFIG_VALUE_12: "false"
+  GIT_CONFIG_KEY_13: hook.post-index-change.enabled
+  GIT_CONFIG_VALUE_13: "false"
+
 jobs:
   init-gate:
     name: Init review gate
