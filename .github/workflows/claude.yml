@@ -57,6 +57,7 @@ on:
 # with no name, and one for every hook the runner's config names, into the checkout's own
 # config, which covers Git 2.54 too. The checkout itself runs before that, under this block
 # alone, so keep such keys, and on Git 2.54 any hook, out of a self-hosted runner's config.
+# On Windows a hook whose name is not valid UTF-8 gets no switch of its own, so keep it out too.
 env:
   GIT_CONFIG_COUNT: "14"
   GIT_CONFIG_KEY_0: core.hooksPath
@@ -552,13 +553,27 @@ jobs:
           git config --local hook..enabled false
           # A hook's name can be empty, or bytes that are not valid in the runner's locale.
           export LC_ALL=C
+          # The keys of every hook git reads in a folder: under this job's settings, then under
+          # none, as the review action's wrappers run git.
           pattern='^hook\..*\.(command|event)$'
+          hook_keys() {
+            local bare=(env -u XDG_CONFIG_HOME -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM
+              -u GIT_CONFIG_NOSYSTEM -u GIT_CONFIG_PARAMETERS)
+            local read=(git -C "$1" config --name-only -z --get-regexp "$pattern")
+            local status=0
+            "${read[@]}" || [ $? -eq 1 ]
+            "${bare[@]}" "${read[@]}" || status=$?
+            if [ "$status" -le 1 ]; then return 0; fi
+            # A system config this user cannot open gives no git call a hook, so the names are read
+            # without it. When it opens, something else stopped git, and a later git call could
+            # still load it: the step stops. With echo as the editor, git prints the file's path.
+            local system
+            system=$("${bare[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_EDITOR=echo git config --system --edit) || return 1
+            if [ ! -e "$system" ] || cat "$system" > /dev/null 2>&1; then return 1; fi
+            "${bare[@]}" GIT_CONFIG_NOSYSTEM=1 "${read[@]}" || [ $? -eq 1 ]
+          }
           names=$(mktemp "$RUNNER_TEMP/hook-names.XXXXXX")
-          {
-            git config --name-only -z --get-regexp "$pattern" || [ $? -eq 1 ]
-            env -u XDG_CONFIG_HOME -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_NOSYSTEM \
-              -u GIT_CONFIG_PARAMETERS git config --name-only -z --get-regexp "$pattern" || [ $? -eq 1 ]
-          } > "$names"
+          hook_keys . > "$names"
           while IFS= read -r -d '' key; do
             git config --local "${key%.*}.enabled" false
           done < "$names"
@@ -1048,8 +1063,26 @@ jobs:
           while IFS= read -r -d '' entry; do
             git -C "$tree" config --local "${entry%%$'\n'*}" "${entry#*$'\n'}"
           done < "$tree.switches"
-          LC_ALL=C git -C "$tree" config --name-only -z --get-regexp '^hook\..*\.(command|event)$' \
-            > "$tree.names" || [ $? -eq 1 ]
+          # The keys of every hook git reads in a folder: under this job's settings, then under
+          # none, as the review action's wrappers run git.
+          pattern='^hook\..*\.(command|event)$'
+          hook_keys() {
+            local bare=(env -u XDG_CONFIG_HOME -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM
+              -u GIT_CONFIG_NOSYSTEM -u GIT_CONFIG_PARAMETERS)
+            local read=(git -C "$1" config --name-only -z --get-regexp "$pattern")
+            local status=0
+            "${read[@]}" || [ $? -eq 1 ]
+            "${bare[@]}" "${read[@]}" || status=$?
+            if [ "$status" -le 1 ]; then return 0; fi
+            # A system config this user cannot open gives no git call a hook, so the names are read
+            # without it. When it opens, something else stopped git, and a later git call could
+            # still load it: the step stops. With echo as the editor, git prints the file's path.
+            local system
+            system=$("${bare[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_EDITOR=echo git config --system --edit) || return 1
+            if [ ! -e "$system" ] || cat "$system" > /dev/null 2>&1; then return 1; fi
+            "${bare[@]}" GIT_CONFIG_NOSYSTEM=1 "${read[@]}" || [ $? -eq 1 ]
+          }
+          LC_ALL=C hook_keys "$tree" > "$tree.names"
           while IFS= read -r -d '' key; do
             git -C "$tree" config --local "${key%.*}.enabled" false
           done < "$tree.names"
@@ -1429,8 +1462,27 @@ jobs:
           # gitdir), so the hook names are read again in it. No hook runs there
           # until its files are written, by the reset git itself uses for that.
           git -c core.hooksPath=/dev/null worktree add --quiet --detach --no-checkout "$wt" "$HEAD_SHA"
+          # The keys of every hook git reads in a folder: under this job's settings, then under
+          # none, as the review action's wrappers run git.
+          pattern='^hook\..*\.(command|event)$'
+          hook_keys() {
+            local bare=(env -u XDG_CONFIG_HOME -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM
+              -u GIT_CONFIG_NOSYSTEM -u GIT_CONFIG_PARAMETERS)
+            local read=(git -C "$1" config --name-only -z --get-regexp "$pattern")
+            local status=0
+            "${read[@]}" || [ $? -eq 1 ]
+            "${bare[@]}" "${read[@]}" || status=$?
+            if [ "$status" -le 1 ]; then return 0; fi
+            # A system config this user cannot open gives no git call a hook, so the names are read
+            # without it. When it opens, something else stopped git, and a later git call could
+            # still load it: the step stops. With echo as the editor, git prints the file's path.
+            local system
+            system=$("${bare[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_EDITOR=echo git config --system --edit) || return 1
+            if [ ! -e "$system" ] || cat "$system" > /dev/null 2>&1; then return 1; fi
+            "${bare[@]}" GIT_CONFIG_NOSYSTEM=1 "${read[@]}" || [ $? -eq 1 ]
+          }
           names=$(mktemp "$RUNNER_TEMP/hook-names.XXXXXX")
-          LC_ALL=C git -C "$wt" config --name-only -z --get-regexp '^hook\..*\.(command|event)$' > "$names" || [ $? -eq 1 ]
+          LC_ALL=C hook_keys "$wt" > "$names"
           while IFS= read -r -d '' key; do
             git config --local "${key%.*}.enabled" false
           done < "$names"
