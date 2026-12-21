@@ -53,10 +53,10 @@ on:
 # The events are the client-side ones a job's git work can fire. Steps that run under
 # env -i, and the review action's git-add, commit, push and rm wrappers, drop this
 # block, and a parallel or command key under an event's name narrows that event's switch
-# to one hook. So each job that checks out a PR also writes these switches, and one for
-# every hook the runner's config names, into the checkout's own config, which covers Git
-# 2.54 too. The checkout itself runs before that, under this block alone, so keep such
-# keys, and on Git 2.54 any hook, out of a self-hosted runner's config.
+# to one hook. So each job that checks out a PR also writes these switches, one for a hook
+# with no name, and one for every hook the runner's config names, into the checkout's own
+# config, which covers Git 2.54 too. The checkout itself runs before that, under this block
+# alone, so keep such keys, and on Git 2.54 any hook, out of a self-hosted runner's config.
 env:
   GIT_CONFIG_COUNT: "14"
   GIT_CONFIG_KEY_0: core.hooksPath
@@ -548,6 +548,8 @@ jobs:
               post-rewrite post-index-change; do
             git config --local "hook.$event.enabled" false
           done
+          # Git 2.54 runs a hook set under [hook] with no name, as one with an empty name.
+          git config --local hook..enabled false
           # A hook's name can be empty, or bytes that are not valid in the runner's locale.
           export LC_ALL=C
           pattern='^hook\..*\.(command|event)$'
