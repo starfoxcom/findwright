@@ -50,7 +50,12 @@ on:
 # config never runs inside a PR's tree with the job's tokens in reach: core.hooksPath
 # covers the hooks folder, and hook.<event>.enabled covers hooks defined in git config
 # from Git 2.55. Git 2.54 runs hooks defined in config but has no switch for them, so
-# keep a runner on 2.54 free of them; older Git ignores the key.
+# keep a runner on 2.54 free of them; Git before 2.54 runs none, and Git before 2.31
+# ignores this whole block. The events are the client-side ones a job's git work can
+# fire. Steps that run under env -i, and the review action's git-add, commit, push and
+# rm wrappers, drop this block, and a parallel key under an event's name narrows that
+# event's switch to one hook, so each job that checks out a PR also writes these
+# switches, and one for every hook the runner's config names, into its own config.
 env:
   GIT_CONFIG_COUNT: "14"
   GIT_CONFIG_KEY_0: core.hooksPath
@@ -523,6 +528,33 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      # The workflow-wide block misses git under env -i and in the review
+      # action's commit wrappers, and a parallel key under an event's name in
+      # the runner's config narrows that event's switch to one hook. This
+      # repo's own config reaches every git call in it and outranks the
+      # runner's: the hooks folder, fsmonitor, each event, and each hook the
+      # runner's config names. The names are read twice, the second time with
+      # XDG_CONFIG_HOME unset as the commit wrappers run git, since the step
+      # above points it at an empty folder.
+      - name: Keep git hooks off in the checkout's own config
+        run: |
+          git config --local core.hooksPath /dev/null
+          git config --local core.fsmonitor false
+          for event in pre-commit pre-merge-commit prepare-commit-msg commit-msg post-commit \
+              pre-rebase post-checkout post-merge pre-push reference-transaction pre-auto-gc \
+              post-rewrite post-index-change; do
+            git config --local "hook.$event.enabled" false
+          done
+          names=$(mktemp "$RUNNER_TEMP/hook-names.XXXXXX")
+          {
+            git config --name-only -z --get-regexp '^hook\..+\.(command|event)$' || [ $? -eq 1 ]
+            env -u XDG_CONFIG_HOME git config --name-only -z --get-regexp '^hook\..+\.(command|event)$' || [ $? -eq 1 ]
+          } > "$names"
+          while IFS= read -r -d '' key; do
+            git config --local "${key%.*}.enabled" false
+          done < "$names"
+          rm -f "$names"
 
       # The PR's own .gitattributes must not change what the reviewer reads:
       # working-tree-encoding, filter (git-lfs is installed on the runner,
@@ -1000,6 +1032,13 @@ jobs:
           fi
           tree=$(mktemp -d "$RUNNER_TEMP/merge-tree.XXXXXX")
           git clone --quiet --shared --no-checkout "$GITHUB_WORKSPACE" "$tree"
+          # The check runs under env -i in this clone, which has a config of its
+          # own: the checkout's hooks-off switches go into it too.
+          git config --local -z --get-regexp '^(core\.hookspath|core\.fsmonitor|hook\..+\.enabled)$' \
+            > "$tree.switches"
+          while IFS= read -r -d '' entry; do
+            git -C "$tree" config --local "${entry%%$'\n'*}" "${entry#*$'\n'}"
+          done < "$tree.switches"
           mkdir -p "$tree/.git/info"
           cp .git/info/attributes "$tree/.git/info/attributes"
           git -C "$tree" checkout --quiet --detach "$merge"
