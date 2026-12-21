@@ -1,6 +1,6 @@
 """Folds the changelog fragments in changelog.d/ into a release section of CHANGELOG.md.
 
-    python .github/scripts/changelog_compile.py <version> <date> [--root DIR]
+    python .github/scripts/changelog_compile.py <version> <date> [--root DIR] [--description TEXT]
 
 Run it from the repo root, or pass --root. <version> is the release version as the project
 writes it (1.4.0, v1.4.0, 2026.12.1), and <date> is YYYY-MM-DD. Every *.md file directly in
@@ -19,9 +19,14 @@ and out of the duplicate check, since version_check.py reads the heading without
 lines between the rule and that line, stays below the new release section with what follows. A
 "---" with entries after it is refused like any other line that is neither a heading nor a bullet.
 
+--description TEXT opens the section with TEXT, one line between blank lines under the heading,
+which the changelog page shows as the release's summary. It must read as a plain sentence, so a
+line that opens with Markdown block syntax (a heading, list, quote, table, HTML or code fence) is
+refused, since the readers of the section would take it for structure.
+
 Every fragment and the changelog are checked before anything is written. A refused run (a bad
-fragment, nothing to compile, a version already in the changelog) changes no file and deletes no
-fragment. Lines keep the changelog's CRLF or LF ending. Standard library only, Python 3.8+.
+fragment, a bad description, nothing to compile, a version already in the changelog) changes no
+file and deletes no fragment. Lines keep the changelog's CRLF or LF ending. Standard library only, Python 3.8+.
 """
 
 import argparse
@@ -36,6 +41,8 @@ HEADING = re.compile(r"### (\S.*)")
 SECTION = re.compile(r"## \[([^\]]+)\]")
 RELEASE = re.compile(r"## \[([^\]]+)\] (\S+) \d{4}-\d{2}-\d{2}")
 LEADING_V = re.compile(r"\Av(?=\d)")
+# What makes a Markdown line open a heading, list, quote, table, HTML block, rule or code fence.
+BLOCK_START = re.compile(r"[#>|<*+=_~-]|`{3}|\d+[.)](\s|$)")
 FRAGMENTS = "changelog.d"
 CHANGELOG = "CHANGELOG.md"
 README = "README.md"
@@ -69,13 +76,14 @@ def trim_blank_tail(entry):
         entry.pop()
 
 
-def parse_entries(lines, source):
+def parse_entries(lines, source, first_line=1):
     """The bullets under each heading as {heading: [bullet, ...]}. A bullet is its lines exactly as
     written, from its "- " line up to the next bullet or heading, blank lines and trailing spaces
-    inside it included, so a second paragraph, a code block or a hard break keeps its layout."""
+    inside it included, so a second paragraph, a code block or a hard break keeps its layout.
+    `first_line` is the line number of `lines[0]` in `source`, for the error messages."""
     entries = {}
     heading = entry = None
-    for number, line in enumerate(lines, 1):
+    for number, line in enumerate(lines, first_line):
         match = HEADING.fullmatch(line.rstrip())
         if match:
             heading = match.group(1)
@@ -194,9 +202,12 @@ def has_section(lines, version):
                for match in (SECTION.match(line) for line in lines))
 
 
-def release_section(tag, separator, date, merged):
-    """The new ## section: each heading that has bullets, in the fixed order."""
+def release_section(tag, separator, date, merged, description):
+    """The new ## section: the description when there is one, then each heading that has
+    bullets, in the fixed order."""
     lines = ["## [%s] %s %s" % (tag, separator, date)]
+    if description:
+        lines += ["", description]
     for heading in HEADINGS:
         if merged[heading]:
             lines += ["", "### " + heading, ""]
@@ -205,12 +216,22 @@ def release_section(tag, separator, date, merged):
     return lines
 
 
-def compile_release(root, version, date):
-    """Writes the release section into CHANGELOG.md, deletes the fragments, and says what it did."""
+def compile_release(root, version, date, description=None):
+    """Writes the release section into CHANGELOG.md, deletes the fragments, and says what it did.
+    `description`, when given, is one line that opens the section."""
+    if description is not None:
+        description = description.strip()
+        if not description or "\n" in description or "\r" in description:
+            raise CompileError("the description must be one non-empty line")
+        if BLOCK_START.match(description):
+            raise CompileError("the description must read as a plain sentence, not open with "
+                               "Markdown block syntax: %s" % description[:20])
     newline, before, body, after = load_changelog(root)
     prose, unreleased = split_prose(body)
     fragments = read_fragments(root)
-    merged = merge(parse_entries(unreleased, CHANGELOG), fragments)
+    # The body starts on the line after the [Unreleased] heading, which follows `before`.
+    first_line = len(before) + 2 + len(body) - len(unreleased)
+    merged = merge(parse_entries(unreleased, CHANGELOG, first_line), fragments)
     if not any(merged.values()):
         raise CompileError("nothing to compile: no bullets under a ### heading")
     if has_section(before + body + after, version):
@@ -221,7 +242,7 @@ def compile_release(root, version, date):
     lines = before + [UNRELEASED, ""]
     if prose:
         lines += prose + [""]
-    lines += release_section(tag, separator, date, merged) + [""] + after
+    lines += release_section(tag, separator, date, merged, description) + [""] + after
     folder = os.path.join(root, FRAGMENTS)
     with open(os.path.join(root, CHANGELOG), "wb") as handle:
         handle.write("\n".join(lines).replace("\n", newline).encode("utf-8"))
@@ -237,6 +258,8 @@ def parse_args(argv):
     parser.add_argument("version", help="the release version, e.g. 1.4.0, v1.4.0 or 2026.12.1")
     parser.add_argument("date", help="the release date, YYYY-MM-DD")
     parser.add_argument("--root", default=".", help="the repo root (default: the current folder)")
+    parser.add_argument("--description",
+                        help="one sentence that opens the release section, written for users")
     return parser.parse_args(argv)
 
 
@@ -247,7 +270,7 @@ def main(argv=None):
               "like 2026-12-08", file=sys.stderr)
         return 2
     try:
-        print(compile_release(args.root, args.version, args.date))
+        print(compile_release(args.root, args.version, args.date, args.description))
     except CompileError as error:
         print("changelog_compile: %s" % error, file=sys.stderr)
         return 1
