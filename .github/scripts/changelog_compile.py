@@ -22,7 +22,8 @@ lines between the rule and that line, stays below the new release section with w
 --description TEXT opens the section with TEXT, one line between blank lines under the heading,
 which the changelog page shows as the release's summary. It must read as a plain sentence, so a
 line that opens with Markdown block syntax (a heading, list, quote, table, HTML or code fence) is
-refused, since the readers of the section would take it for structure.
+refused, since the readers of the section would take it for structure. So is a link or footnote
+definition ("[label]: ..."), which would leave the section with no summary to read.
 
 Every fragment and the changelog are checked before anything is written. A refused run (a bad
 fragment, a bad description, nothing to compile, a version already in the changelog) changes no
@@ -41,8 +42,9 @@ HEADING = re.compile(r"### (\S.*)")
 SECTION = re.compile(r"## \[([^\]]+)\]")
 RELEASE = re.compile(r"## \[([^\]]+)\] (\S+) \d{4}-\d{2}-\d{2}")
 LEADING_V = re.compile(r"\Av(?=\d)")
-# What makes a Markdown line open a heading, list, quote, table, HTML block, rule or code fence.
-BLOCK_START = re.compile(r"[#>|<*+=_~-]|`{3}|\d+[.)](\s|$)")
+# What makes a Markdown line open a heading, list, quote, table, HTML block, rule or code fence,
+# or a link or footnote definition ("[label]: ..."), which Markdown does not show where it stands.
+BLOCK_START = re.compile(r"[#>|<*+=_~-]|`{3}|\d+[.)](\s|$)|\[(\\.|[^\]\\])+\]:")
 FRAGMENTS = "changelog.d"
 CHANGELOG = "CHANGELOG.md"
 README = "README.md"
