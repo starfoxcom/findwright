@@ -46,16 +46,17 @@ on:
   pull_request_review:
     types: [submitted]
 
-# Every git call in every job runs with hooks off, so a hook in the runner's own git
-# config never runs inside a PR's tree with the job's tokens in reach: core.hooksPath
-# covers the hooks folder, and hook.<event>.enabled covers hooks defined in git config
-# from Git 2.55. Git 2.54 runs hooks defined in config but has no switch for them, so
-# keep a runner on 2.54 free of them; Git before 2.54 runs none, and Git before 2.31
-# ignores this whole block. The events are the client-side ones a job's git work can
-# fire. Steps that run under env -i, and the review action's git-add, commit, push and
-# rm wrappers, drop this block, and a parallel key under an event's name narrows that
-# event's switch to one hook, so each job that checks out a PR also writes these
-# switches, and one for every hook the runner's config names, into its own config.
+# Hooks are switched off for git in every job, so a hook in the runner's own git config
+# does not run inside a PR's tree with the job's tokens in reach: core.hooksPath covers
+# the hooks folder, and hook.<event>.enabled covers hooks defined in git config from Git
+# 2.55. Git before 2.54 runs none of those, and Git before 2.31 ignores this whole block.
+# The events are the client-side ones a job's git work can fire. Steps that run under
+# env -i, and the review action's git-add, commit, push and rm wrappers, drop this
+# block, and a parallel or command key under an event's name narrows that event's switch
+# to one hook. So each job that checks out a PR also writes these switches, and one for
+# every hook the runner's config names, into the checkout's own config, which covers Git
+# 2.54 too. The checkout itself runs before that, under this block alone, so keep such
+# keys, and on Git 2.54 any hook, out of a self-hosted runner's config.
 env:
   GIT_CONFIG_COUNT: "14"
   GIT_CONFIG_KEY_0: core.hooksPath
@@ -534,9 +535,10 @@ jobs:
       # the runner's config narrows that event's switch to one hook. This
       # repo's own config reaches every git call in it and outranks the
       # runner's: the hooks folder, fsmonitor, each event, and each hook the
-      # runner's config names. The names are read twice, the second time with
-      # XDG_CONFIG_HOME unset as the commit wrappers run git, since the step
-      # above points it at an empty folder.
+      # runner's config names. The names are read twice, the second time as
+      # the commit wrappers run git: without XDG_CONFIG_HOME, which the step
+      # above points at an empty folder, and without the variables that point
+      # git at another config.
       - name: Keep git hooks off in the checkout's own config
         run: |
           git config --local core.hooksPath /dev/null
@@ -546,10 +548,14 @@ jobs:
               post-rewrite post-index-change; do
             git config --local "hook.$event.enabled" false
           done
+          # A hook's name can be empty, or bytes that are not valid in the runner's locale.
+          export LC_ALL=C
+          pattern='^hook\..*\.(command|event)$'
           names=$(mktemp "$RUNNER_TEMP/hook-names.XXXXXX")
           {
-            git config --name-only -z --get-regexp '^hook\..+\.(command|event)$' || [ $? -eq 1 ]
-            env -u XDG_CONFIG_HOME git config --name-only -z --get-regexp '^hook\..+\.(command|event)$' || [ $? -eq 1 ]
+            git config --name-only -z --get-regexp "$pattern" || [ $? -eq 1 ]
+            env -u XDG_CONFIG_HOME -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_NOSYSTEM \
+              -u GIT_CONFIG_PARAMETERS git config --name-only -z --get-regexp "$pattern" || [ $? -eq 1 ]
           } > "$names"
           while IFS= read -r -d '' key; do
             git config --local "${key%.*}.enabled" false
@@ -1033,12 +1039,18 @@ jobs:
           tree=$(mktemp -d "$RUNNER_TEMP/merge-tree.XXXXXX")
           git clone --quiet --shared --no-checkout "$GITHUB_WORKSPACE" "$tree"
           # The check runs under env -i in this clone, which has a config of its
-          # own: the checkout's hooks-off switches go into it too.
-          git config --local -z --get-regexp '^(core\.hookspath|core\.fsmonitor|hook\..+\.enabled)$' \
+          # own: the checkout's hooks-off switches go into it too, and one for
+          # each hook the runner's config includes for this folder alone.
+          LC_ALL=C git config --local -z --get-regexp '^(core\.hookspath|core\.fsmonitor|hook\..*\.enabled)$' \
             > "$tree.switches"
           while IFS= read -r -d '' entry; do
             git -C "$tree" config --local "${entry%%$'\n'*}" "${entry#*$'\n'}"
           done < "$tree.switches"
+          LC_ALL=C git -C "$tree" config --name-only -z --get-regexp '^hook\..*\.(command|event)$' \
+            > "$tree.names" || [ $? -eq 1 ]
+          while IFS= read -r -d '' key; do
+            git -C "$tree" config --local "${key%.*}.enabled" false
+          done < "$tree.names"
           mkdir -p "$tree/.git/info"
           cp .git/info/attributes "$tree/.git/info/attributes"
           git -C "$tree" checkout --quiet --detach "$merge"
@@ -1411,7 +1423,17 @@ jobs:
             git worktree remove --force "$wt" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
-          git -c core.hooksPath=/dev/null worktree add --quiet --detach "$wt" "$HEAD_SHA"
+          # The runner's config can include hooks for a worktree alone (includeIf
+          # gitdir), so the hook names are read again in it. No hook runs there
+          # until its files are written, by the reset git itself uses for that.
+          git -c core.hooksPath=/dev/null worktree add --quiet --detach --no-checkout "$wt" "$HEAD_SHA"
+          names=$(mktemp "$RUNNER_TEMP/hook-names.XXXXXX")
+          LC_ALL=C git -C "$wt" config --name-only -z --get-regexp '^hook\..*\.(command|event)$' > "$names" || [ $? -eq 1 ]
+          while IFS= read -r -d '' key; do
+            git config --local "${key%.*}.enabled" false
+          done < "$names"
+          rm -f "$names"
+          git -C "$wt" reset --quiet --hard --no-recurse-submodules
           if ! git -C "$wt" rev-parse --verify --quiet "$BASE_SHA^{commit}" >/dev/null; then
             echo "::warning::The base commit $BASE_SHA cannot be read: the deep review runs on the action's attempts"
             exit 1
