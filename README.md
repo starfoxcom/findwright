@@ -48,7 +48,10 @@ findwright refresh                         # bring the index level with the work
 findwright try <rules.json>                # what draft rules would name, without saving them
 findwright repos [add|remove <folder>]     # the other repos a search may name
 findwright counts status|share on|share off|project <kind> [<label>|--label-file <path>]|send   # the opt-in usage counts
+findwright hits [transcript]               # score the newest session's searches and record the figure
+findwright assess                          # why recorded searches missed, and what would fix it
 findwright follow [--plugin <folder>]      # install the helper release the plugin pins, then its model
+findwright home status|install-hook|remove-hook   # the search hook in Claude Code's settings
 findwright home auto-update on|off         # Claude Code's auto-update for the wrights marketplace
 findwright home install-guidance|remove-guidance   # the agent guidance in Claude Code's rules
 ```
@@ -66,6 +69,7 @@ A session searches its own repo. To look in another one, add the folder that hol
 - `include`: globs for files git ignores that the work still reads, such as generated typings.
 - `exclude`: globs to leave out. Files that `.gitattributes` marks `linguist-generated` stay out without one, as machine-written copies; an `include` that names one takes it back in.
 - `rules`: the pattern rules that name the project's symbols, each `{ "globs": [...], "kind": "function", "pattern": "^\s*func\s+(?<name>\w+)" }`; the `name` group is the symbol's name. Optional fields give a symbol its structure (where its block ends, the symbol it sits under, comment lines, regions it skips); the fit skill's [rule fields](plugin/skills/fit/SKILL.md#3-write-rules-for-the-rest) list each one and its limits.
+- `goal`: the hit rate, in percent, that a session's searches should reach, 90 when left out. A search hits when its answer names the file the session opens next for the first time. When the last three recorded sessions all fall short, `findwright hits` says to run `findwright assess`.
 
 `findwright try <rules.json>` runs draft rules over the repo without writing the config or touching the index, and prints what each kind of symbol finds, with samples, and which matched files still get none. The plugin's `/findwright:fit` skill writes a project's rules this way, starting from the reference rule sets in `plugin/skills/fit/reference/`.
 
