@@ -23,7 +23,7 @@ One ❌ means the feature is not complete. If an item stopped making sense mid-w
 
 Update `README.md` or `CLAUDE.md` when this session changed what they describe, and say which sections changed.
 
-Then check the living docs are still current: for each behaviour, name, path, command or number the session's diff changed, search `README.md`, `CLAUDE.md`, `docs/` and `.claude/rules/` for the old wording, and fix every claim that no longer holds. Dated records (released changelog entries, dated notes) stay as written. `docs/docs-audit.md` covers a full sweep.
+Then check the living docs are still current: for each behaviour, name, path, command or number the session's diff changed, search `README.md`, `CLAUDE.md`, `docs/` and `.claude/rules/` for the old wording, and fix every claim that no longer holds. Dated records (released changelog entries, dated notes) stay as written. Older claims are `/bindwright:docs-check`'s job, where the Bindwright plugin is installed.
 
 ## The code-search tool's own close step
 
