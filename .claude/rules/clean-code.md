@@ -33,4 +33,6 @@ Before committing, read the change as someone who knows the product but none of 
 - Straight-line logic: no set-then-undo (turn a flag on, write through it, turn it off); write the end state directly. Prefer early returns to deep nesting.
 - Match the file: follow the surrounding code's naming, comment density and idiom.
 
-Review blocks a breach. `docs/comment-audit.md` holds the method for trimming the comments of existing code to this rule.
+Review blocks a breach.
+
+A change that only touches comments leaves the code the same. Where the language has a parser at hand, strip the comments from each changed file, before and after, and compare the two. Then read the whole diff, since a directive (`# noqa`, `//go:embed`), a doctest or a docstring used as help text looks like a comment and is code.

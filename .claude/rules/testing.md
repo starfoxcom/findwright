@@ -14,10 +14,12 @@ A test is code the project pays for on every PR, so it ships only when it earns 
 3. It checks the outcome, never the implementation: no pinning private constants, call counts or internal layout.
 4. A check that the old, wrong version fails (a mutant check) only for a formula that already broke once, or for codecs, fixed-point math and determinism. Never by default.
 5. A seeded sweep only where no boundary table can list the input: codecs, determinism, range invariants, and parsers or guards that read free-form text such as a shell command, where the spellings mix.
-6. Benchmarks stay out of the pass or fail suite.
+6. Benchmarks stay out of the pass or fail suite. A time limit that proves hostile input cannot hang the code is a guard, not a benchmark.
 7. A test file stays lean: a PR that grows it says why.
 
-Review blocks a new test that misses rules 1 to 3. `docs/test-audit.md` holds the method for checking an existing suite against this list.
+Review blocks a new test that misses rules 1 to 3.
+
+To trim an existing suite, time it first and start with the slowest tests, where the gain usually is. Fold tests into one table only when they make the same assertion on different input to the same function, and keep every row named and as strict as the test it replaces. Leave the mutant checks it already has: telling a needed one from an invented one takes the whole history of the test and of the source, and a wrong guess loses a guard.
 
 ## Test the real code
 
