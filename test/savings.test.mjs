@@ -79,6 +79,24 @@ test("the saving prices a miss's extra turns per model and effort, for the sessi
   rmSync(root, { recursive: true, force: true });
 });
 
+test("a session on Opus 5.6 or Sonnet 5.6 reports a priced saving", () => {
+  // The missed search costs one turn holding 1M tokens of every price class.
+  const usage = {
+    input_tokens: MILLION, cache_read_input_tokens: MILLION, output_tokens: MILLION,
+    cache_creation: { ephemeral_5m_input_tokens: MILLION, ephemeral_1h_input_tokens: MILLION },
+  };
+  for (const [model, dollars] of [["claude-opus-5-6", 37.2], ["claude-sonnet-5-6", 18.6]]) {
+    const root = repo();
+    const file = session(root, "now", [
+      find("r1", model, "src/a.mjs"), read("r2", model, "src/a.mjs"),
+      find("r3", model, "src/b.mjs"), grep("r4", model, usage), read("r5", model, "src/c.mjs"),
+    ]);
+    const { saved } = recordSession(root, { transcript: file });
+    assert.deepEqual([saved.main, saved.unpriced], [dollars, []], model);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a miss whose file opens on the next turn costs nothing, also for a group that borrows it", () => {
   const root = repo();
   const file = session(root, "next", [find("r1", opus, "src/b.mjs"), read("r2", opus, "src/c.mjs")],
@@ -257,7 +275,7 @@ test("a turn's price follows its model, cache use, prompt size and speed", () =>
     ["fast mode", opus, tokens({ input: MILLION }), { fast: true }, 8],
     ["short Haiku prompt", haiku, tokens({ input: 100_000 }), {}, 0.01],
     ["long Haiku prompt", haiku, tokens({ input: 100_001 }), {}, 0.0500005],
-    ["unlisted minor release", "claude-opus-5-6", tokens({ input: MILLION }), {}, null],
+    ["unlisted minor release", "claude-opus-5-99", tokens({ input: MILLION }), {}, null],
     ["unknown model", "some-other-model", tokens({ input: MILLION }), {}, null],
   ];
   for (const [name, model, used, options, dollars] of cases) {
