@@ -36,7 +36,7 @@ const find = (id, model, answer) => [id, model, "mcp__findwright__find", { query
 const read = (id, model, path) => [id, model, "Read", { file_path: path }, "", 0];
 const grep = (id, model, tokens) => [id, model, "Grep", { pattern: "c" }, "", tokens];
 
-const script = (id, model) => [id, model, "REPL", { code: "" }, "", 0];
+const script = (id, model, tokens = 0) => [id, model, "REPL", { code: "" }, "", tokens];
 const madeBy = (ranBy, step) => [...step, ranBy];
 
 // A repo whose session transcripts live in its own folder, where the pool is read from.
@@ -163,6 +163,26 @@ test("a search made from a script counts for the response that ran the script", 
     assert.deepEqual(saved.groups.map((g) => [g.model, g.effort, g.hits]), [[model, "high", 1]], name);
     // The miss took one turn of 1M input tokens more than the hit; a script's own rows are no turn.
     assert.deepEqual([saved.main, saved.unpriced], [model === opus ? 4 : 0.5, []], name);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a file opened from a script costs the turns since the search, without the one that ran the script", () => {
+  const search = find("m1", opus, "src/b.mjs");
+  const open = (ranBy) => madeBy(ranBy, read("m9", scripted, "src/c.mjs"));
+  const cases = [
+    ["script of the newest response", [search, grep("m2", opus, MILLION), script("m3", opus, MILLION), open("m3")], 4],
+    ["script still running after a later response",
+      [search, script("m2", opus, MILLION), grep("m3", opus, MILLION), open("m2")], 4],
+    ["search and open in a script still running",
+      [script("m0", opus), madeBy("m0", find("m1", scripted, "src/b.mjs")), grep("m2", opus, MILLION), open("m0")], 4],
+    ["search and open in one script",
+      [script("m0", opus, MILLION), madeBy("m0", find("m1", scripted, "src/b.mjs")), open("m0")], 0],
+  ];
+  for (const [name, miss, dollars] of cases) {
+    const root = repo();
+    const file = session(root, "now", [find("h1", opus, "src/a.mjs"), read("h2", opus, "src/a.mjs"), ...miss]);
+    assert.equal(recordSession(root, { transcript: file }).saved.main, dollars, name);
     rmSync(root, { recursive: true, force: true });
   }
 });

@@ -93,6 +93,11 @@ function addSide(into, side) {
   addTokens(into.tokens, side.tokens);
 }
 
+// The responses written after a search and before the file open it led to, without the one that made
+// the open. That one can stand before the last of them when its script ran on in the background.
+const turnsBetween = (list, from, to) =>
+  list.slice(from.at + 1, to.at + 1).filter((turn) => turn !== list[to.ranBy]);
+
 /**
  * The searches of one transcript sorted into groups by the model and effort of the response that
  * searched, or that ran the script the search was made from: `{ <key>: { model, effort, hits,
@@ -111,7 +116,7 @@ export function searchGroups(transcript, searches, { helper = false } = {}) {
     const group = (groups[groupKey(model, effort)] ??= emptyGroup(model, effort));
     const side = search.hit ? group.hits : group.misses;
     side.count += 1;
-    for (const turn of list.slice(from.at + 1, to.at)) {
+    for (const turn of turnsBetween(list, from, to)) {
       addSide(side, { count: 0, turns: 1, cost: turn.cost ?? 0, tokens: turn.tokens });
     }
   }
