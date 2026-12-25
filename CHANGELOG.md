@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.13.0] - 2026-12-25
+
+### Added
+
+- **For maintainers: a check that names every version tag nobody published.** `node tools/release_check.mjs` lists the version tags on GitHub that are newer than the newest published release, so a release that stopped halfway is noticed. It lives in the repo only and changes nothing in the installed plugin ([#387](https://github.com/starfoxcom/findwright/issues/387)).
+
+### Fixed
+
+- **The estimated saving now has prices for Claude Opus 5.6 and Claude Sonnet 5.6.** Searches run on either model were left out, so a session on them closed with a saving of $0 and the model named as unpriced. Both now count at Anthropic's published prices ([#391](https://github.com/starfoxcom/findwright/issues/391)).
+- **The estimated saving now counts searches made from inside a script.** Claude Code records a tool call made from a script under a placeholder model with no price, so these searches added $0 to the estimate and the close named `<synthetic>` as a model it could not price. Each one now counts under the model and effort of the response that ran the script, and the script's own calls no longer count as turns between a search and the file it found ([#386](https://github.com/starfoxcom/findwright/issues/386)).
+
 ## [2.12.3] - 2026-12-25
 
 ### Fixed
