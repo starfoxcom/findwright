@@ -944,8 +944,11 @@ jobs:
         **Self-check immediately before returning:** Look at the literal last line of your draft review. Does it start with `🟢` or `🔴`? If not — STOP, fix the line, re-check. The single most common review-quality failure on this repo is posting `LGTM` without the emoji, which blocks otherwise-clean PRs from merging.
 
         **BINARY VERDICT RULE:**
-        - 🟢 LGTM ONLY when fully clean — zero caveats, zero minors, zero nits, zero "with caveats" headings.
-        - 🔴 Blocking when ANY real finding exists, regardless of framing. "Minor nit" that suggests a real correctness improvement is 🔴. "All clear with caveats" is a contradiction — caveats make it 🔴.
+        - 🟢 LGTM ONLY when the review has no finding — zero caveats, zero minors, zero nits, zero "with caveats" headings.
+        - 🔴 Blocking when there is ANY finding, however small and however it is framed. "All clear with caveats" is a contradiction — caveats make it 🔴.
+        - **A finding is a problem this PR causes:** something the base branch got right and this PR breaks, something the PR says it does and does not do, or a breach of the project's rules or review guide in the lines it adds or changes. A defect in code or text the PR adds is the PR's, even when the base has the same mistake elsewhere.
+        - **Wrong text is a finding when it can mislead its reader,** whether users or only maintainers read it: docs, comments, messages and the changelog alike. A synonym, or wording that means the same, is not wrong text, though it is still a finding when it causes a problem named above, such as a breach of the project's rules.
+        - **A problem the base branch already has is not a finding** when this PR neither causes it nor makes it worse: name it in one line under a `### Follow-ups` heading, which a 🟢 review may hold. Read the file as the base has it before you call it that; a problem you cannot settle that way counts as a finding and never goes under Follow-ups.
         - DROP style preferences, micro-optimisations, future-proofing for hypothetical changes, "consider extracting" suggestions. Don't list them as non-blocking; just drop them.
         - "All clear on X" is allowed AS A SECTION HEADING. NEVER as the verdict line when other sections have findings.
 
@@ -986,8 +989,11 @@ jobs:
         If the diff shows a file as binary, Read that file in full in the working folder (for the base-config paths below, `git show HEAD:<path>` instead): a NUL byte or the PR's own .gitattributes can make a diff hide a code file that way. The review runs on the base branch's config, so in your working folder the top-level `.claude/`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`, `.claude.json`, `.gitmodules`, `.ripgreprc`, `AGENTS.md` and `.husky/` hold the base branch's copies: read the PR's version of any of those with `git show HEAD:<path>`, never with Read.
 
         **Verdict format — BINARY, no in-between.** Same rule as the routine tier:
-        - 🟢 LGTM ONLY when fully clean — zero caveats, zero minors, zero nits.
-        - 🔴 Blocking when ANY real finding exists, regardless of framing.
+        - 🟢 LGTM ONLY when the review has no finding — zero caveats, zero minors, zero nits.
+        - 🔴 Blocking when there is ANY finding, however small and however it is framed.
+        - **A finding is a problem this PR causes:** something the base branch got right and this PR breaks, something the PR says it does and does not do, or a breach of the project's rules or review guide in the lines it adds or changes. A defect in code or text the PR adds is the PR's, even when the base has the same mistake elsewhere.
+        - **Wrong text is a finding when it can mislead its reader,** whether users or only maintainers read it: docs, comments, messages and the changelog alike. A synonym, or wording that means the same, is not wrong text, though it is still a finding when it causes a problem named above, such as a breach of the project's rules.
+        - **A problem the base branch already has is not a finding** when this PR neither causes it nor makes it worse: name it in one line under a `### Follow-ups` heading, which a 🟢 review may hold. Read the file as the base has it before you call it that; a problem you cannot settle that way counts as a finding and never goes under Follow-ups.
         - DROP style preferences and micro-optimisations entirely.
 
         **⚠️ FAIL-CLOSED ENFORCEMENT — read before posting your verdict.** The deep tier's `Evaluate deep-tier verdict` step (in `claude.yml`) reads your completion comment mechanically — the SAME strict contract as the routine gate: your last line must open with 🔴 or 🟢 (any 🔴 on it blocks), unless a line that opens with 🔴 or `Blocking` after markup, or holds `Blocking` in any case right after a short label (`**Verdict:** blocking`), blocks first, wherever it sits. A comment whose last line opens with neither glyph blocks when the last line holding a glyph holds a 🔴, and is otherwise a MISSING verdict and fails the deep tier closed, blocking merge. Do not count on any recovery from a different format. The emoji line is the contract.
@@ -2778,8 +2784,11 @@ jobs:
           If the diff shows a file as binary, Read that file in full in the working folder (for the base-config paths below, `git show HEAD:<path>` instead): a NUL byte or the PR's own .gitattributes can make a diff hide a code file that way. The review runs on the base branch's config, so in your working folder the top-level `.claude/`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`, `.claude.json`, `.gitmodules`, `.ripgreprc`, `AGENTS.md` and `.husky/` hold the base branch's copies: read the PR's version of any of those with `git show HEAD:<path>`, never with Read.
 
           **Verdict format — BINARY, no in-between.** Same rule as the routine tier:
-          - 🟢 LGTM ONLY when fully clean — zero caveats, zero minors, zero nits.
-          - 🔴 Blocking when ANY real finding exists, regardless of framing.
+          - 🟢 LGTM ONLY when the review has no finding — zero caveats, zero minors, zero nits.
+          - 🔴 Blocking when there is ANY finding, however small and however it is framed.
+          - **A finding is a problem this PR causes:** something the base branch got right and this PR breaks, something the PR says it does and does not do, or a breach of the project's rules or review guide in the lines it adds or changes. A defect in code or text the PR adds is the PR's, even when the base has the same mistake elsewhere.
+          - **Wrong text is a finding when it can mislead its reader,** whether users or only maintainers read it: docs, comments, messages and the changelog alike. A synonym, or wording that means the same, is not wrong text, though it is still a finding when it causes a problem named above, such as a breach of the project's rules.
+          - **A problem the base branch already has is not a finding** when this PR neither causes it nor makes it worse: name it in one line under a `### Follow-ups` heading, which a 🟢 review may hold. Read the file as the base has it before you call it that; a problem you cannot settle that way counts as a finding and never goes under Follow-ups.
           - DROP style preferences and micro-optimisations entirely.
 
           **⚠️ FAIL-CLOSED ENFORCEMENT — read before posting your verdict.** The deep tier's `Evaluate deep-tier verdict` step (in `claude.yml`) reads your completion comment mechanically — the SAME strict contract as the routine gate: your last line must open with 🔴 or 🟢 (any 🔴 on it blocks), unless a line that opens with 🔴 or `Blocking` after markup, or holds `Blocking` in any case right after a short label (`**Verdict:** blocking`), blocks first, wherever it sits. A comment whose last line opens with neither glyph blocks when the last line holding a glyph holds a 🔴, and is otherwise a MISSING verdict and fails the deep tier closed, blocking merge. Do not count on any recovery from a different format. The emoji line is the contract.
