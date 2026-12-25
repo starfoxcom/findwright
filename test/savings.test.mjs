@@ -168,16 +168,18 @@ test("a search made from a script counts for the response that ran the script", 
 });
 
 test("a file opened from a script costs the turns since the search, without the one that ran the script", () => {
-  const search = find("m1", opus, "src/b.mjs");
-  const open = (ranBy) => madeBy(ranBy, read("m9", scripted, "src/c.mjs"));
+  // Each response has a size of its own (the search 4M input tokens, the script 2M, a turn between
+  // 1M), so counting or leaving out the wrong one changes the dollars.
+  const search = [...find("m1", opus, "src/b.mjs").slice(0, -1), 4 * MILLION];
+  const runScript = script("m2", opus, 2 * MILLION);
+  const between = grep("m3", opus, MILLION);
+  const scriptedSearch = madeBy("m2", find("m1", scripted, "src/b.mjs"));
+  const open = madeBy("m2", read("m4", scripted, "src/c.mjs"));
   const cases = [
-    ["script of the newest response", [search, grep("m2", opus, MILLION), script("m3", opus, MILLION), open("m3")], 4],
-    ["script still running after a later response",
-      [search, script("m2", opus, MILLION), grep("m3", opus, MILLION), open("m2")], 4],
-    ["search and open in a script still running",
-      [script("m0", opus), madeBy("m0", find("m1", scripted, "src/b.mjs")), grep("m2", opus, MILLION), open("m0")], 4],
-    ["search and open in one script",
-      [script("m0", opus, MILLION), madeBy("m0", find("m1", scripted, "src/b.mjs")), open("m0")], 0],
+    ["script of the newest response", [search, between, runScript, open], 4],
+    ["script still running after a later response", [search, runScript, between, open], 4],
+    ["search and open in a script still running", [runScript, scriptedSearch, between, open], 4],
+    ["search and open in one script", [runScript, scriptedSearch, open], 0],
   ];
   for (const [name, miss, dollars] of cases) {
     const root = repo();
