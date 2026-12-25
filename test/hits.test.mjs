@@ -68,8 +68,8 @@ const toolUse = (id, name, input, at = new Date()) => JSON.stringify({
   type: "assistant", timestamp: at.toISOString(),
   message: { id: `r-${id}`, content: [{ type: "tool_use", id, name, input }] },
 });
-const toolResult = (id, text, isError = false) => JSON.stringify({
-  type: "user", timestamp: new Date().toISOString(),
+const toolResult = (id, text, { isError = false, toolUseResult } = {}) => JSON.stringify({
+  type: "user", timestamp: new Date().toISOString(), toolUseResult,
   message: { content: [{ type: "tool_result", tool_use_id: id, content: text, is_error: isError }] },
 });
 
@@ -111,10 +111,6 @@ test("a tool run from a script is read by the answer its row keeps beside the em
   const aMinuteAgo = new Date(Date.now() - 60 * 1000);
   utimesSync(join(root, "a.mjs"), aMinuteAgo, aMinuteAgo);
   const transcript = join(root, "session.jsonl");
-  const resultRow = (id, content, toolUseResult) => JSON.stringify({
-    type: "user", timestamp: new Date().toISOString(), toolUseResult,
-    message: { content: [{ type: "tool_result", tool_use_id: id, content }] },
-  });
   const readAnswer = { type: "text", file: { filePath: "a.mjs", content: "export const a = 1;\n", numLines: 1 } };
   const find = ["mcp__findwright__find", { query: "q" }];
   const search = ["mcp__findwright__search", { patterns: ["zzz"] }];
@@ -130,8 +126,8 @@ test("a tool run from a script is read by the answer its row keeps beside the em
   ];
   for (const [name, call, content, toolUseResult, expected] of cases) {
     writeFileSync(transcript, [
-      toolUse("1", ...call), resultRow("1", content, toolUseResult),
-      toolUse("2", "Read", { file_path: join(root, "a.mjs") }), resultRow("2", "", readAnswer),
+      toolUse("1", ...call), toolResult("1", content, { toolUseResult }),
+      toolUse("2", "Read", { file_path: join(root, "a.mjs") }), toolResult("2", "", { toolUseResult: readAnswer }),
     ].join("\n"));
     const scored = scoredSearches(transcript, root).map(({ hit, wanted }) => ({ hit, wanted }));
     assert.deepEqual(scored, expected, name);
@@ -203,7 +199,7 @@ function scoredOf(root, steps) {
   const transcript = join(root, "session.jsonl");
   writeFileSync(transcript, steps.flatMap(([id, name, input, result, failed, at]) => (result === undefined
     ? [toolUse(id, name, input, at)]
-    : [toolUse(id, name, input, at), toolResult(id, result, failed)])).join("\n"));
+    : [toolUse(id, name, input, at), toolResult(id, result, { isError: failed })])).join("\n"));
   return scoredSearches(transcript, root).map(({ hit, wanted }) => ({ hit, wanted }));
 }
 
