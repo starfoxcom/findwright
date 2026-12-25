@@ -10,15 +10,18 @@ import { costOf, priceOf } from "../src/prices.mjs";
 const MILLION = 1_000_000;
 const opus = "claude-opus-5-5";
 const haiku = "claude-haiku-5-5";
+const scripted = "<synthetic>";
 
 // A transcript from steps: [response id, model, tool name, input, result text, input tokens or a
-// whole usage object].
+// whole usage object, the response whose script made the call]. The CLI writes a script's call
+// with no effort.
 function transcript(file, steps, { sidechain = false, effort = "high" } = {}) {
-  const rows = steps.flatMap(([id, model, name, input, result, tokens], i) => {
+  const rows = steps.flatMap(([id, model, name, input, result, tokens, ranBy], i) => {
     const call = { type: "tool_use", id: `call-${id}`, name, input };
     const usage = typeof tokens === "object" ? tokens : { input_tokens: tokens, output_tokens: 0 };
     const assistant = {
-      type: "assistant", isSidechain: sidechain, perTurnEffort: effort, timestamp: new Date(i * 1000).toISOString(),
+      type: "assistant", isSidechain: sidechain, perTurnEffort: model === scripted ? undefined : effort,
+      ranByToolUseId: ranBy && `call-${ranBy}`, timestamp: new Date(i * 1000).toISOString(),
       message: { id, model, content: [call], usage },
     };
     const answer = { type: "tool_result", tool_use_id: call.id, content: result };
@@ -32,6 +35,9 @@ function transcript(file, steps, { sidechain = false, effort = "high" } = {}) {
 const find = (id, model, answer) => [id, model, "mcp__findwright__find", { query: id }, `${answer}\n`, 0];
 const read = (id, model, path) => [id, model, "Read", { file_path: path }, "", 0];
 const grep = (id, model, tokens) => [id, model, "Grep", { pattern: "c" }, "", tokens];
+
+const script = (id, model) => [id, model, "REPL", { code: "" }, "", 0];
+const madeBy = (ranBy, step) => [...step, ranBy];
 
 // A repo whose session transcripts live in its own folder, where the pool is read from.
 function repo() {
@@ -137,6 +143,28 @@ test("a session's hit rate counts the lookups of its helpers", () => {
   const { rate, scored } = recordSession(root, { transcript: file });
   assert.deepEqual([rate, scored], [50, 2], "the session's miss and its helper's hit");
   rmSync(root, { recursive: true, force: true });
+});
+
+test("a search made from a script counts for the response that ran the script", () => {
+  const hit = (ranBy) => madeBy(ranBy, find("s1", scripted, "src/a.mjs"));
+  const cases = [
+    ["the newest response", [script("r1", opus), hit("r1")], opus],
+    ["one before the newest", [script("r1", haiku), grep("r2", opus, 0), hit("r1")], haiku],
+    ["not named by the row", [script("r1", haiku), grep("r2", opus, 0), hit(undefined)], opus],
+  ];
+  for (const [name, steps, model] of cases) {
+    const root = repo();
+    const file = session(root, "now", [
+      ...steps, madeBy("r1", grep("s2", scripted, 0)), read("r3", opus, "src/a.mjs"),
+      script("r4", model), madeBy("r4", find("s3", scripted, "src/b.mjs")), grep("r5", model, MILLION),
+      read("r6", opus, "src/c.mjs"),
+    ]);
+    const { saved } = recordSession(root, { transcript: file });
+    assert.deepEqual(saved.groups.map((g) => [g.model, g.effort, g.hits]), [[model, "high", 1]], name);
+    // The miss took one turn of 1M input tokens more than the hit; a script's own rows are no turn.
+    assert.deepEqual([saved.main, saved.unpriced], [model === opus ? 4 : 0.5, []], name);
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("odd token counts in a transcript never make the saving infinite or not a number", () => {

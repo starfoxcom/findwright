@@ -31,27 +31,52 @@ function responseTokens(usage) {
   return sum;
 }
 
+// The model Claude Code names on an assistant row it writes itself, such as a tool call made from
+// inside a script: no model ran for it, so it is no turn.
+const NO_MODEL = "<synthetic>";
+
+function responseOf({ message, perTurnEffort, effort }) {
+  const tokens = responseTokens(message.usage);
+  const fast = message.usage?.speed === "fast";
+  return {
+    model: String(message.model ?? "unknown"), effort: String(perTurnEffort ?? effort ?? "unknown"),
+    fast, tokens, cost: isEmpty(tokens) ? 0 : costOf(message.model, tokens, { fast }),
+  };
+}
+
+const toolCallIds = ({ content }) =>
+  (Array.isArray(content) ? content : []).filter((part) => part?.type === "tool_use").map((part) => part.id);
+
 /**
- * The model responses of a transcript in order, one per response id, each with the model and
- * effort that ran it, whether it ran in fast mode, its tokens and its cost (null when unpriced).
+ * The model responses of a transcript in order, as `{ list, places }`. `list` holds one entry per
+ * response id: the model and effort that ran it, whether it ran in fast mode, its tokens and its
+ * cost (null when unpriced). `places` maps the id on every assistant row to indexes in `list`: `at`
+ * is the newest response when the row was written and `ranBy` the response that made its calls.
+ * Both are the response itself, except for a call made from inside a script: the script can run on
+ * while later responses are written, and the row names the call that started it.
  */
 export function responses(transcript, { helper = false } = {}) {
-  const byId = new Map();
+  const list = [];
+  const places = new Map();
+  const callers = new Map();
   for (const line of linesOf(transcript)) {
     if (!line.includes('"assistant"')) continue;
     let row;
     try { row = JSON.parse(line); } catch { continue; }
     const id = row.type === "assistant" ? row.message?.id : null;
     if (!id || (row.isSidechain && !helper)) continue;
+    if (row.message.model === NO_MODEL) {
+      const at = list.length - 1;
+      if (at >= 0) places.set(id, { at, ranBy: callers.get(row.ranByToolUseId) ?? at });
+      continue;
+    }
     // A response is written once per content block; the last copy carries its final usage.
-    const tokens = responseTokens(row.message.usage);
-    const fast = row.message.usage?.speed === "fast";
-    byId.set(id, {
-      id, model: String(row.message.model ?? "unknown"), effort: String(row.perTurnEffort ?? row.effort ?? "unknown"),
-      fast, tokens, cost: isEmpty(tokens) ? 0 : costOf(row.message.model, tokens, { fast }),
-    });
+    const at = places.get(id)?.at ?? list.length;
+    list[at] = responseOf(row);
+    places.set(id, { at, ranBy: at });
+    for (const call of toolCallIds(row.message)) callers.set(call, at);
   }
-  return [...byId.values()];
+  return { list, places };
 }
 
 const emptySide = () => ({ count: 0, turns: 0, cost: 0, tokens: zeroTokens() });
@@ -70,24 +95,23 @@ function addSide(into, side) {
 
 /**
  * The searches of one transcript sorted into groups by the model and effort of the response that
- * searched: `{ <key>: { model, effort, hits, misses } }`, each side holding how many searches it
- * saw and the turns, tokens and cost between each search and the file open. A turn on a model
- * with no known price adds its tokens but no cost.
+ * searched, or that ran the script the search was made from: `{ <key>: { model, effort, hits,
+ * misses } }`, each side holding how many searches it saw and the turns, tokens and cost between
+ * each search and the file open. A turn on a model with no known price adds its tokens but no cost.
  */
 export function searchGroups(transcript, searches, { helper = false } = {}) {
   if (!searches.length) return {};
-  const list = responses(transcript, { helper });
-  const index = new Map(list.map((r, i) => [r.id, i]));
+  const { list, places } = responses(transcript, { helper });
   const groups = {};
   for (const search of searches) {
-    const from = index.get(search.from);
-    const to = index.get(search.to);
-    if (from === undefined || to === undefined) continue;
-    const { model, effort } = list[from];
+    const from = places.get(search.from);
+    const to = places.get(search.to);
+    if (!from || !to) continue;
+    const { model, effort } = list[from.ranBy];
     const group = (groups[groupKey(model, effort)] ??= emptyGroup(model, effort));
     const side = search.hit ? group.hits : group.misses;
     side.count += 1;
-    for (const turn of list.slice(from + 1, to)) {
+    for (const turn of list.slice(from.at + 1, to.at)) {
       addSide(side, { count: 0, turns: 1, cost: turn.cost ?? 0, tokens: turn.tokens });
     }
   }
