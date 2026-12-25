@@ -1,0 +1,3 @@
+### Fixed
+
+- **Searches made from inside a script now count by what they found.** Claude Code can run tools from a script, and it records their answers in another place of the session's transcript. The hit rate read those answers as empty, so every such search counted as a miss, a session that searched this way closed at or near 0%, and `assess` could suggest config changes nobody needed. A regex search made this way is now also left out when the file opened next holds none of its text, as any other regex search is. Figures already recorded in `.findwright/hits.jsonl` keep their old values ([#384](https://github.com/starfoxcom/findwright/issues/384)).

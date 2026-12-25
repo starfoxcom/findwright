@@ -68,8 +68,8 @@ const toolUse = (id, name, input, at = new Date()) => JSON.stringify({
   type: "assistant", timestamp: at.toISOString(),
   message: { id: `r-${id}`, content: [{ type: "tool_use", id, name, input }] },
 });
-const toolResult = (id, text, isError = false) => JSON.stringify({
-  type: "user", timestamp: new Date().toISOString(),
+const toolResult = (id, text, { isError = false, toolUseResult } = {}) => JSON.stringify({
+  type: "user", timestamp: new Date().toISOString(), toolUseResult,
   message: { content: [{ type: "tool_result", tool_use_id: id, content: text, is_error: isError }] },
 });
 
@@ -102,6 +102,36 @@ test("a later copy of the request that blanks a result leaves the answer the ses
   ].join("\n"));
   const scored = scoredSearches(transcript, root).map(({ hit, wanted }) => ({ hit, wanted }));
   assert.deepEqual(scored, [{ hit: true, wanted: "src/hits.mjs" }]);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("a tool run from a script is read by the answer its row keeps beside the empty content", () => {
+  const root = repoFittedAt(new Date());
+  writeFileSync(join(root, "a.mjs"), "export const a = 1;\n");
+  const aMinuteAgo = new Date(Date.now() - 60 * 1000);
+  utimesSync(join(root, "a.mjs"), aMinuteAgo, aMinuteAgo);
+  const transcript = join(root, "session.jsonl");
+  const readAnswer = { type: "text", file: { filePath: "a.mjs", content: "export const a = 1;\n", numLines: 1 } };
+  const find = ["mcp__findwright__find", { query: "q" }];
+  const search = ["mcp__findwright__search", { patterns: ["zzz"] }];
+  const hit = [{ hit: true, wanted: "a.mjs" }];
+  const miss = [{ hit: false, wanted: "a.mjs" }];
+  const cases = [
+    ["a string is the answer", find, "", "a.mjs\n", hit],
+    ["an array's text parts are the answer", find, "",
+      [{ type: "text", text: "b.mjs" }, { type: "text", text: "a.mjs" }], hit],
+    ["an object is no answer", find, "", { text: "a.mjs", ...readAnswer }, miss],
+    ["a row with content keeps it", find, "b.mjs\n", "a.mjs\n", miss],
+    ["a complete regex answer rules out a file that lacks the text", search, "", "No matches.", []],
+  ];
+  for (const [name, call, content, toolUseResult, expected] of cases) {
+    writeFileSync(transcript, [
+      toolUse("1", ...call), toolResult("1", content, { toolUseResult }),
+      toolUse("2", "Read", { file_path: join(root, "a.mjs") }), toolResult("2", "", { toolUseResult: readAnswer }),
+    ].join("\n"));
+    const scored = scoredSearches(transcript, root).map(({ hit, wanted }) => ({ hit, wanted }));
+    assert.deepEqual(scored, expected, name);
+  }
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -169,7 +199,7 @@ function scoredOf(root, steps) {
   const transcript = join(root, "session.jsonl");
   writeFileSync(transcript, steps.flatMap(([id, name, input, result, failed, at]) => (result === undefined
     ? [toolUse(id, name, input, at)]
-    : [toolUse(id, name, input, at), toolResult(id, result, failed)])).join("\n"));
+    : [toolUse(id, name, input, at), toolResult(id, result, { isError: failed })])).join("\n"));
   return scoredSearches(transcript, root).map(({ hit, wanted }) => ({ hit, wanted }));
 }
 

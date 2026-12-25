@@ -49,12 +49,21 @@ export function newestTranscript(root) {
   return files.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0] ?? null;
 }
 
+// The text of a tool's result: a string as it is, or an array's text parts. Any other shape, such
+// as the object a Read leaves in `toolUseResult`, holds no text.
+function textOf(value) {
+  if (Array.isArray(value)) return value.map((part) => part?.text ?? "").join("\n");
+  return typeof value === "string" ? value : "";
+}
+
 // The session's tool calls in order, each with its result text, whether a result was recorded and
 // whether it is an error,
 // the time it was made (whole epoch milliseconds, or null when the row has no readable timestamp)
 // and the id of the model response that made it. A helper's transcript holds only side-chain rows,
 // so `helper` keeps them. Calls come only from assistant rows and results only from user rows:
 // other rows, such as a later copy of a request, can repeat a result blanked to a placeholder.
+// A tool run from inside a script leaves `content` empty, with its answer in the row's
+// `toolUseResult`.
 function calls(transcript, { helper = false } = {}) {
   const seq = [];
   const results = new Map();
@@ -75,8 +84,7 @@ function calls(transcript, { helper = false } = {}) {
         });
       }
       if (part?.type === "tool_result" && row.type === "user") {
-        const c = part.content;
-        results.set(part.tool_use_id, Array.isArray(c) ? c.map((x) => x.text ?? "").join("\n") : String(c ?? ""));
+        results.set(part.tool_use_id, textOf(part.content) || textOf(row.toolUseResult));
         if (part.is_error) failed.add(part.tool_use_id);
       }
     }
