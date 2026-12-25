@@ -10,15 +10,18 @@ import { costOf, priceOf } from "../src/prices.mjs";
 const MILLION = 1_000_000;
 const opus = "claude-opus-5-5";
 const haiku = "claude-haiku-5-5";
+const scripted = "<synthetic>";
 
 // A transcript from steps: [response id, model, tool name, input, result text, input tokens or a
-// whole usage object].
+// whole usage object, the response whose script made the call]. The CLI writes a script's call
+// with no effort.
 function transcript(file, steps, { sidechain = false, effort = "high" } = {}) {
-  const rows = steps.flatMap(([id, model, name, input, result, tokens], i) => {
+  const rows = steps.flatMap(([id, model, name, input, result, tokens, ranBy], i) => {
     const call = { type: "tool_use", id: `call-${id}`, name, input };
     const usage = typeof tokens === "object" ? tokens : { input_tokens: tokens, output_tokens: 0 };
     const assistant = {
-      type: "assistant", isSidechain: sidechain, perTurnEffort: effort, timestamp: new Date(i * 1000).toISOString(),
+      type: "assistant", isSidechain: sidechain, perTurnEffort: model === scripted ? undefined : effort,
+      ranByToolUseId: ranBy && `call-${ranBy}`, timestamp: new Date(i * 1000).toISOString(),
       message: { id, model, content: [call], usage },
     };
     const answer = { type: "tool_result", tool_use_id: call.id, content: result };
@@ -32,6 +35,9 @@ function transcript(file, steps, { sidechain = false, effort = "high" } = {}) {
 const find = (id, model, answer) => [id, model, "mcp__findwright__find", { query: id }, `${answer}\n`, 0];
 const read = (id, model, path) => [id, model, "Read", { file_path: path }, "", 0];
 const grep = (id, model, tokens) => [id, model, "Grep", { pattern: "c" }, "", tokens];
+
+const script = (id, model, tokens = 0) => [id, model, "REPL", { code: "" }, "", tokens];
+const madeBy = (ranBy, step) => [...step, ranBy];
 
 // A repo whose session transcripts live in its own folder, where the pool is read from.
 function repo() {
@@ -71,6 +77,24 @@ test("the saving prices a miss's extra turns per model and effort, for the sessi
   const laterSaving = recordSession(root, { transcript: later }).saved;
   assert.equal(laterSaving.main, 4, "a session with no miss uses the earlier ones");
   rmSync(root, { recursive: true, force: true });
+});
+
+test("a session on Opus 5.6 or Sonnet 5.6 reports a priced saving", () => {
+  // The missed search costs one turn holding 1M tokens of every price class.
+  const usage = {
+    input_tokens: MILLION, cache_read_input_tokens: MILLION, output_tokens: MILLION,
+    cache_creation: { ephemeral_5m_input_tokens: MILLION, ephemeral_1h_input_tokens: MILLION },
+  };
+  for (const [model, dollars] of [["claude-opus-5-6", 37.2], ["claude-sonnet-5-6", 18.6]]) {
+    const root = repo();
+    const file = session(root, "now", [
+      find("r1", model, "src/a.mjs"), read("r2", model, "src/a.mjs"),
+      find("r3", model, "src/b.mjs"), grep("r4", model, usage), read("r5", model, "src/c.mjs"),
+    ]);
+    const { saved } = recordSession(root, { transcript: file });
+    assert.deepEqual([saved.main, saved.unpriced], [dollars, []], model);
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("a miss whose file opens on the next turn costs nothing, also for a group that borrows it", () => {
@@ -137,6 +161,50 @@ test("a session's hit rate counts the lookups of its helpers", () => {
   const { rate, scored } = recordSession(root, { transcript: file });
   assert.deepEqual([rate, scored], [50, 2], "the session's miss and its helper's hit");
   rmSync(root, { recursive: true, force: true });
+});
+
+test("a search made from a script counts for the response that ran the script", () => {
+  const hit = (ranBy) => madeBy(ranBy, find("s1", scripted, "src/a.mjs"));
+  const cases = [
+    ["the newest response", [script("r1", opus), hit("r1")], opus],
+    ["one before the newest", [script("r1", haiku), grep("r2", opus, 0), hit("r1")], haiku],
+    ["not named by the row", [script("r1", haiku), grep("r2", opus, 0), hit(undefined)], opus],
+  ];
+  for (const [name, steps, model] of cases) {
+    const root = repo();
+    const file = session(root, "now", [
+      ...steps, madeBy("r1", grep("s2", scripted, 0)), read("r3", opus, "src/a.mjs"),
+      script("r4", model), madeBy("r4", find("s3", scripted, "src/b.mjs")), grep("r5", model, MILLION),
+      read("r6", opus, "src/c.mjs"),
+    ]);
+    const { saved } = recordSession(root, { transcript: file });
+    assert.deepEqual(saved.groups.map((g) => [g.model, g.effort, g.hits]), [[model, "high", 1]], name);
+    // The miss took one turn of 1M input tokens more than the hit; a script's own rows are no turn.
+    assert.deepEqual([saved.main, saved.unpriced], [model === opus ? 4 : 0.5, []], name);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a file opened from a script costs the turns since the search, without the one that ran the script", () => {
+  // Each response has a size of its own (the search 4M input tokens, the script 2M, a turn between
+  // 1M), so counting or leaving out the wrong one changes the dollars.
+  const search = [...find("m1", opus, "src/b.mjs").slice(0, -1), 4 * MILLION];
+  const runScript = script("m2", opus, 2 * MILLION);
+  const between = grep("m3", opus, MILLION);
+  const scriptedSearch = madeBy("m2", find("m1", scripted, "src/b.mjs"));
+  const open = madeBy("m2", read("m4", scripted, "src/c.mjs"));
+  const cases = [
+    ["script of the newest response", [search, between, runScript, open], 4],
+    ["script still running after a later response", [search, runScript, between, open], 4],
+    ["search and open in a script still running", [runScript, scriptedSearch, between, open], 4],
+    ["search and open in one script", [runScript, scriptedSearch, open], 0],
+  ];
+  for (const [name, miss, dollars] of cases) {
+    const root = repo();
+    const file = session(root, "now", [find("h1", opus, "src/a.mjs"), read("h2", opus, "src/a.mjs"), ...miss]);
+    assert.equal(recordSession(root, { transcript: file }).saved.main, dollars, name);
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("odd token counts in a transcript never make the saving infinite or not a number", () => {
@@ -207,7 +275,7 @@ test("a turn's price follows its model, cache use, prompt size and speed", () =>
     ["fast mode", opus, tokens({ input: MILLION }), { fast: true }, 8],
     ["short Haiku prompt", haiku, tokens({ input: 100_000 }), {}, 0.01],
     ["long Haiku prompt", haiku, tokens({ input: 100_001 }), {}, 0.0500005],
-    ["unlisted minor release", "claude-opus-5-6", tokens({ input: MILLION }), {}, null],
+    ["unlisted minor release", "claude-opus-5-99", tokens({ input: MILLION }), {}, null],
     ["unknown model", "some-other-model", tokens({ input: MILLION }), {}, null],
   ];
   for (const [name, model, used, options, dollars] of cases) {

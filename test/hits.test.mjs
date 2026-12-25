@@ -341,7 +341,7 @@ test("a run of complete regex answers scores a file it named, or one not known t
     ["an answer in another shape is scored",
       [search("1", { patterns: ["q"] }, "Output too large; saved to a file."), read("2")], miss],
     ["a failed search is scored",
-      [search("1", { patterns: ["q"] }, "Invalid regular expression", true), read("2")], miss],
+      [search("1", { patterns: ["q"] }, "No matches.", true), read("2")], miss],
     ["a search with no recorded answer is scored",
       [["1", "mcp__findwright__search", { patterns: ["q"] }], read("2")], miss],
     ["a pattern that runs out of time counts as matching",

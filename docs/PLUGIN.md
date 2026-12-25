@@ -34,8 +34,11 @@ Each skill's `SKILL.md` under `plugin/skills/` is the source for what it does; t
 
 ## Building and releasing
 
+`.claude/rules/release-steps.md` holds the steps of a release in order; this section says what each part does.
+
 - `tools/pack.mjs` builds the zip and the tarball from the files git stores at a ref, never the working tree, so every machine and CI get the same bytes whatever the line endings. Entries are stored uncompressed with fixed dates and modes, so zlib versions cannot change the bytes. `--marketplace FILE` rewrites the `findwright` entry of a marketplace file, a checkout of the wrights repo, to pin the ref's zip.
 - `tools/directory_check.mjs` replays the directory's rules on every pack, so a release never meets a refusal.
+- `tools/release_check.mjs` names each version tag newer than the newest published release. The project's session steps (`.bindwright/session-steps.md`) run it at the start and the close of a session.
 - `.github/workflows/release-plugin.yml`, on a published release: rebuilds the zip and tarball from the tag, refuses when the zip's SHA-256 differs from the pin on the wrights marketplace's main branch or the tarball differs from the zip's `helper.json`, attaches both to the release, and writes the `plugin` branch.
 - Versions: one SemVer number for `package.json`, `plugin.json`, the wrights marketplace entry and the tag. `CHANGELOG.md` keeps one section per release.
 
