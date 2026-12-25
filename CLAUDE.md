@@ -11,6 +11,8 @@ Guidance for Claude Code in this repository. Rules in `.claude/rules/` load on t
 - **Branches:** `main` holds tagged releases; `develop` is where work lands. See `.claude/rules/git.md`.
 - **Commands:** test `npm test`. There is no linter or type checker yet.
 
+Before cutting a release or a hotfix that carries a version, read `.claude/rules/release-steps.md`: it holds every step up to the published release, which the tag alone does not reach.
+
 Work is tracked in GitHub issues: `.claude/rules/tracker.md` says where each item's state lives and how to read and update it.
 
 ## Language
