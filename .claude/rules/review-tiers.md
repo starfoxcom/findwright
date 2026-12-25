@@ -4,8 +4,8 @@ Every PR gets an AI review with a pass or block verdict, run by `.github/workflo
 
 | Tier | Starts when | Model |
 |---|---|---|
-| Routine | Every PR with reviewable files (`claude-code-review.yml`) | `claude-fable-5-2` at low effort; backup `claude-opus-5-5` at high |
-| Deep | A comment starting with `@claude review this PR` (`claude.yml`) | `claude-fable-5-2` at medium effort; backup `claude-opus-5-5` at high |
+| Routine | Every PR with reviewable files (`claude-code-review.yml`) | `claude-sonnet-5-6` at medium effort; backup `claude-opus-5-5` at high |
+| Deep | A comment starting with `@claude review this PR` (`claude.yml`) | `claude-opus-5-6` at high effort; backup `claude-opus-5-5` at high |
 
 Both tiers report into one check, `Review gate`: it passes when the routine verdict is 🟢 and, once a deep review is asked for, the deep verdict is 🟢 too. That check, beside any other checks the project requires, is required on protected branches, and branch protection has no bypass actors; `.github/scripts/setup-review-gate.sh` sets this up, along with the merge methods each branch allows: the saved style, and under gitflow merge commits alone on main and merge commits beside the style on develop (`--check` only reports what is missing). With a single maintainer, require zero approvals so the gate alone decides, since authors cannot approve their own PRs. With more people, also require one approval from someone other than the author. Docs-only and other non-reviewable diffs pass automatically in about 30 seconds.
 
@@ -13,8 +13,9 @@ The gate's settings live in `.github/review-gate.yml` (models, runner, the proje
 
 ## The verdict rule (both tiers)
 
-- 🟢 LGTM only when the review is fully clean: no caveats, no nits, no "non-blocking" findings.
-- 🔴 Blocking when any real finding exists, however it is framed. "LGTM with caveats" is 🔴.
+- 🟢 LGTM only when the review has no finding (§ What a finding blocks on): no caveats, no nits, no "non-blocking" findings.
+- 🔴 Blocking when there is any finding, however small and however it is framed. "LGTM with caveats" is 🔴.
+- A problem the base branch already has is named in one line under `### Follow-ups`, which leaves the verdict as it is.
 - Style preferences and speculative future-proofing are dropped, not listed as minor.
 - Findings in Bindwright's own template text, listed under "Upstream: Bindwright template text" as `.github/review-guide.md` says, are not this PR's: they go upstream and leave the verdict as it is. Only the files the workflow's own template check lists count: the first section of the routine review's pre-screen report, and the block above the request in the deep review's brief; a review without that list treats none as listed.
 
@@ -42,7 +43,9 @@ Fix on the same PR branch and push; the review re-runs. Then search the codebase
 
 ## What a finding blocks on
 
-A finding belongs to the PR when the PR causes it: a regression from the base branch, or a break of what the PR says it does. A gap the base branch already has, or one the comparable community tool shares (for a workflow, the official action it pins), is not the PR's finding. It goes into a follow-up issue instead of the verdict. The review still covers the whole diff; this only decides what blocks.
+A finding is a problem the PR causes: something the base branch got right and the PR breaks, something the PR says it does and does not do, or a breach of the project's rules or review guide in the lines it adds or changes. A defect in code or text the PR adds is the PR's, even when the base has the same mistake elsewhere. Wrong text is a finding when it can mislead its reader, whether users or only maintainers read it. A synonym, or wording that means the same, is not wrong text, though it is still a finding when it causes a problem named above, such as a breach of the project's rules.
+
+A problem the base branch already has is not a finding when the PR neither causes it nor makes it worse: it goes into a follow-up issue instead of the verdict. What the reviewer cannot settle against the base's copy counts as a finding. A gap the comparable community tool shares (for a workflow, the official action it pins) is a follow-up too once `.github/review-guide.md` names it as accepted, since a reviewer cannot see the other tool. The review still covers the whole diff; this only decides what blocks.
 
 - Write this bar into every reviewer prompt from the first round, local or CI, before any finding arrives.
 - When a review reports, sort each finding against the bar before touching code. Fix only what passes it, plus the other copies of that same mistake (§ After a 🔴), with the smallest change, and add no features while fixing.

@@ -38,6 +38,7 @@
     "prReviewers": null,
     "localReview": false,
     "versioning": "semver",
-    "versionFormat": null
+    "versionFormat": null,
+    "roadmap": false
   }
 }
