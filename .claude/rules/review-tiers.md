@@ -17,7 +17,7 @@ The gate's settings live in `.github/review-gate.yml` (models, runner, the proje
 - 🔴 Blocking when there is any finding, however small and however it is framed. "LGTM with caveats" is 🔴.
 - A problem the base branch already has is named in one line under `### Follow-ups`, which leaves the verdict as it is.
 - Style preferences and speculative future-proofing are dropped, not listed as minor.
-- Findings in Bindwright's own template text, listed under "Upstream: Bindwright template text" as `.github/review-guide.md` says, are not this PR's: they go upstream and leave the verdict as it is. Only the files the workflow's own template check lists count: the first section of the routine review's pre-screen report, and the block above the request in the deep review's brief; a review without that list treats none as listed.
+- Findings in Bindwright's own template text, listed under "Upstream: Bindwright template text" as `.github/review-guide.md` says, are not this PR's: they go upstream and leave the verdict as it is. Only the files the workflow's own template check lists count, and in a Markdown file this project has edited, the lines it lists: the first section of the routine review's pre-screen report, and the block above the request in the deep review's brief; a review without that list treats none as listed.
 
 A 🟢 that carries findings lets them merge and come back later as the same review.
 
