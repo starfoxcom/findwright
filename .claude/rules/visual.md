@@ -46,11 +46,18 @@ Before creating a UI component, check the project's shared components. If a suit
 Check each screen a change adds or edits against this list. The project's own design rules, and a look the maintainer asked for, win over any line of it.
 
 - Decoration means something: no glow, gradient or blur that is there only to fill space.
+- No coloured strip along one edge of a card, row or menu entry to set it apart: spacing, tone and type do that.
 - Icons come from one set, drawn in one style. An emoji is not an icon.
 - Nothing pretends. No pulsing "live" dot without a live source behind it, and no invented figure, customer, quote or rating. Missing data shows as missing, and sample data is labelled as sample data.
+- A badge marks the exception, never a state that nearly every row shares.
+- Every text earns its place: nothing the screen already says elsewhere, and no line that tells the reader nothing. Help people need stays in view, said once.
+- The words are the ones the screen's users know, with no internal or technical terms from the code.
 - A heading stands on its own, with no small label above it that repeats it or only decorates it.
 - A button or link names what it does: "Save invoice", not "Submit" or "OK".
-- Text takes its size from a short scale defined once, where each step is clearly larger than the one below it.
+- Text takes its size from the project's own scale. Where it has none yet, define a short one once, with each step clearly larger than the one below it.
+- One dialog at a time: none opens on top of another, except a short confirmation of something that cannot be undone.
+- A row that opens something opens from anywhere on it, through a real link or button, and each control inside the row keeps its own action.
+- Nothing jumps while the page loads: the space is kept from the start, and every loading placeholder shares one style and the size of what replaces it.
 - A scrollbar the page shows fits the design, and the area still scrolls by mouse, touch and keyboard.
 - Labels use plain characters: no arrows, stars or other symbols as ornament.
 

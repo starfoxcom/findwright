@@ -3,16 +3,18 @@
 It renders the Bindwright setup the way the recorded release writes it and
 lists each changed file whose text equals that render, so the review can send
 a finding in such a file upstream instead of blocking this repo on text it does
-not own. The render uses:
+not own. For a Markdown file the project has edited, it lists the lines that
+still equal the render. Code gets no such list, since an edit elsewhere in the
+file can change what an untouched line does. The render uses:
 
 - the Bindwright release and wheel SHA-256 the base's `.bindwright/helper.json`
   pins, the pin the review jobs install the helper from, downloaded only from
   starfoxcom/bindwright's release page and never older than the base's
   `.bindwright/pristine.json` record, so a PR picks neither the release nor
   the hash. A wheel that does not match is never opened, so a swapped release
-  file cannot run here. A PR that moves the release (an update) lists only
-  files equal to the pinned release's text; the PRs after it merges list as
-  usual. A PR into a branch whose pin moved ahead of its record, as a split
+  file cannot run here. A PR that moves the release (an update) is compared
+  with the pinned release's text, for whole files and for lines; the PRs after
+  it merges list as usual. A PR into a branch whose pin moved ahead of its record, as a split
   update leaves the default branch, lists against the pin;
 - the base's `.bindwright/project.json` answers and `.bindwright/pristine.json`
   year, so a PR cannot steer what the render fills in.
@@ -26,6 +28,7 @@ routine review's Template check job and the deep review's own step):
     bindwright_templates.py FILES DIFF
 """
 
+import difflib
 import hashlib
 import json
 import os
@@ -46,6 +49,11 @@ RELEASES = "https://github.com/starfoxcom/bindwright/releases/download"
 DOWNLOAD_SECONDS = 60
 RENDER_SECONDS = 120
 HEADING = "Bindwright template text, unedited"
+# The workflows cut the output at 4000 bytes, and a cut line range would name other lines, so the
+# line list stops before that, with room for the note on what it left out.
+OUTPUT_BYTES = 3900
+# Aligning two long files takes time that grows with the square of their length.
+MAX_ALIGNED_LINES = 2000
 
 
 class Skip(Exception):
@@ -193,26 +201,63 @@ def text_at(rev, path):
         return None
 
 
-def matches(text, render, base_text):
-    """Whether the head's text is the render, in the render's line endings or in the CRLF ones the
-    base copy already used on every line, so a PR that only adds carriage returns is never listed."""
-    if text == render:
-        return True
-    crlf = render.replace("\r\n", "\n").replace("\n", "\r\n")
+def in_head_endings(text, render, base_text):
+    """The render as the head may write it: in its own line endings, or in the CRLF ones the base
+    copy already used on every line, so a PR that only adds carriage returns is never listed."""
     base_is_crlf = base_text is not None and "\r\n" in base_text and "\n" not in base_text.replace("\r\n", "")
-    return base_is_crlf and text == crlf
+    if base_is_crlf and "\r\n" in text:
+        return render.replace("\r\n", "\n").replace("\n", "\r\n")
+    return render
 
 
-def unedited(changed, rendered, base):
-    """The changed files whose head text equals the render."""
-    found = []
+def kept_ranges(text, render):
+    """The first and last line number of each run of `text` that is the render's, in its order."""
+    lines, rendered = text.split("\n"), render.split("\n")
+    if max(len(lines), len(rendered)) > MAX_ALIGNED_LINES:
+        return []
+    ranges = []
+    for _, start, size in difflib.SequenceMatcher(None, rendered, lines, autojunk=False).get_matching_blocks():
+        filled = [number for number in range(start, start + size) if lines[number].strip()]
+        if filled:
+            ranges.append((filled[0] + 1, filled[-1] + 1))
+    return ranges
+
+
+def template_text(changed, rendered, base):
+    """The changed files whose head text equals the render, and each edited Markdown file with the
+    line ranges that still do. The deep review reads the PR's own commit, not the merge commit, so a
+    file whose two copies differ gets no ranges: they would name other lines there."""
+    whole, partly = [], []
     for path in changed:
         if path not in rendered or not is_regular_file("HEAD", path):
             continue
         text = text_at("HEAD", path)
-        if text is not None and matches(text, rendered[path], text_at(base, path)):
-            found.append(path)
-    return found
+        if text is None:
+            continue
+        expected = in_head_endings(text, rendered[path], text_at(base, path))
+        if text == expected:
+            whole.append(path)
+        elif path.endswith(".md") and text_at("HEAD^2", path) == text:
+            ranges = kept_ranges(text, expected)
+            if ranges:
+                partly.append((path, ranges))
+    return whole, partly
+
+
+def line_list(partly, room):
+    """One entry per edited file, as many as fit in `room` bytes, and how many were left out."""
+    entries, size = [], 0
+    for path, ranges in partly:
+        spans = ", ".join(str(a) if a == b else "%d-%d" % (a, b) for a, b in ranges)
+        entry = "- %s: lines %s" % (path, spans)
+        cost = len(entry.encode("utf-8")) + 1
+        if size + cost <= room:
+            entries.append(entry)
+            size += cost
+    left_out = len(partly) - len(entries)
+    if left_out:
+        entries.append("(edited files not listed for length, which get the normal review: %d)" % left_out)
+    return entries
 
 
 def changed_files(path):
@@ -233,21 +278,26 @@ def run(files_path):
     with tempfile.TemporaryDirectory() as folder:
         wheel = verified(fetch(release), digest)
         rendered = render(unpack(wheel, folder), answers, record.get("year"))
-    return release, unedited(changed_files(files_path), rendered, base)
+    return (release,) + template_text(changed_files(files_path), rendered, base)
 
 
 def main(argv):
     try:
-        release, found = run(argv[0])
+        release, whole, partly = run(argv[0])
     except Exception as e:
         reason = e if isinstance(e, Skip) else "the check failed (%s: %s)" % (type(e).__name__, e)
         print("%s: none listed, since %s. Every changed file gets the normal review." % (HEADING, reason))
         return 0
-    if not found:
-        print("%s: no changed file equals the render of Bindwright %s." % (HEADING, release))
-        return 0
-    print("%s (each equals the render of Bindwright %s from the base's answers):" % (HEADING, release))
-    print("\n".join("- " + path for path in found))
+    if whole:
+        out = ["%s (each equals the render of Bindwright %s from the base's answers):" % (HEADING, release)]
+        out += ["- " + path for path in whole]
+    else:
+        out = ["%s: no changed file equals the render of Bindwright %s." % (HEADING, release)]
+    if partly:
+        out.append("Bindwright template lines in edited Markdown files (each line equals the render of Bindwright %s; "
+                   "every other line of the file counts as the project's own):" % release)
+        out += line_list(partly, OUTPUT_BYTES - len("\n".join(out).encode("utf-8")))
+    print("\n".join(out))
     return 0
 
 

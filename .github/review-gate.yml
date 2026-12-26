@@ -59,7 +59,8 @@ fallback:
 # processes behind for the review; keep such checks on hosted or one-job
 # runners. Empty: none. Setup ships `bindwright_templates.py` into
 # .github/review-checks, which lists the changed files that are Bindwright's
-# template text, unedited; a project that names another folder copies it there.
+# template text, unedited, and the unedited lines of the Markdown ones the
+# project edited; a project that names another folder copies it there.
 # attribution: on scans the lines a PR adds for AI-attribution markers
 # (co-author lines, "generated with" footers, session links), and the
 # reviewer checks the commits and the PR body for them; off skips both.
