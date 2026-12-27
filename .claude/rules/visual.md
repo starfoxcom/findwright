@@ -43,7 +43,9 @@ Before creating a UI component, check the project's shared components. If a suit
 
 ## Signs of a careless screen
 
-Check each screen a change adds or edits against this list. The project's own design rules, and a look the maintainer asked for, win over any line of it.
+Check each screen a change adds or edits against this list. A look the maintainer asked for wins over any line of it, and so does a rule of the project's own that disagrees, whichever file holds it.
+
+A screen can be older than a line here. On it, the line covers what the change adds or edits. An older break that the change leaves as it was is work of its own: note it where the project keeps its open work, and copy it onto no other screen.
 
 - Decoration means something: no glow, gradient or blur that is there only to fill space.
 - No coloured strip along one edge of a card, row or menu entry to set it apart: spacing, tone and type do that.

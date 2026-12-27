@@ -1,4 +1,5 @@
-"""Pre-screen check: which changed files are Bindwright's template text, unedited.
+"""Pre-screen check: which changed files are Bindwright's template text, unedited,
+and which lines of the Markdown ones the project edited still are.
 
 It renders the Bindwright setup the way the recorded release writes it and
 lists each changed file whose text equals that render, so the review can send
