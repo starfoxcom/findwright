@@ -57,7 +57,8 @@ on:
 # with no name, and one for every hook the runner's config names, into the checkout's own
 # config, which covers Git 2.54 too. The checkout itself runs before that, under this block
 # alone, so keep such keys, and on Git 2.54 any hook, out of a self-hosted runner's config.
-# On Windows a hook whose name is not valid UTF-8 gets no switch of its own, so keep it out too.
+# A GIT_CONFIG variable in the runner's environment stops the checkout, so keep it out too.
+# The jobs are written for Linux runners.
 env:
   GIT_CONFIG_COUNT: "14"
   GIT_CONFIG_KEY_0: core.hooksPath
@@ -238,7 +239,7 @@ jobs:
           # The order stamp for the hold, in nanoseconds. The verdict's stamp
           # is taken by the review job after it joins the review group, so it
           # outranks every hold written before that join.
-          echo "stamp=$(date +%s%N)" >> "$GITHUB_OUTPUT"
+          echo "stamp=$(python3 -I -c 'import time; print(time.time_ns())')" >> "$GITHUB_OUTPUT"
           echo "::notice::PR #$PR_NUMBER HEAD SHA = $HEAD_SHA, base = $BASE_SHA"
 
       # The gate script and settings from the PR's base commit, or from the
@@ -265,7 +266,7 @@ jobs:
               echo "::error::Could not read $1 at $2: $err"
               return 1
             fi
-            base64 -d "$3.b64" > "$3" || return 1
+            base64 -d < "$3.b64" > "$3" || return 1
             rm -f "$3.b64"
           }
           GATE_SHA="$BASE_SHA"
@@ -486,8 +487,7 @@ jobs:
         run: echo "::warning title=Self-hosted review runner::The deep review ran on a self-hosted runner. It holds the review account tokens, so the runner must be a fresh VM or container removed after each job; see runner in .github/review-gate.yml."
 
       # Files of the job's own: npm refuses /dev/null as both its user and
-      # its global config, a path under /dev/null is a real folder path in
-      # Git Bash on Windows, and job-level env cannot name the temp folder.
+      # its global config, and job-level env cannot name the temp folder.
       # The review action installs its packages with Bun, which reads a
       # global .bunfig.toml from XDG_CONFIG_HOME when that is set, reuses
       # a cached package without checking its hash again, and trusts the
@@ -615,7 +615,7 @@ jobs:
           BASE_REF: ${{ needs.hold.outputs.base_ref }}
           HELD_STAMP: ${{ needs.hold.outputs.stamp }}
         run: |
-          STAMP=$(date +%s%N)
+          STAMP=$(python3 -I -c 'import time; print(time.time_ns())')
           if [ -z "$PR_NUMBER" ]; then
             echo "::notice::Not on a PR, so HEAD SHA resolution is skipped"
             echo "head_sha=" >> "$GITHUB_OUTPUT"
@@ -675,7 +675,7 @@ jobs:
           mkdir -p "$dir"
           if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || ! git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null \
               || ! git cat-file -e "$GATE_SHA^{commit}" 2>/dev/null; then
-            auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+            auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
             echo "::add-mask::$auth"
             git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --quiet --no-tags origin "$BASE_SHA" "$HEAD_SHA" "$GATE_SHA"
           fi
@@ -1048,7 +1048,7 @@ jobs:
             | tar -x -C "$RUNNER_TEMP/gate/template-check" 2>/dev/null || exit 0
           script=$(find "$RUNNER_TEMP/gate/template-check" -type f -name bindwright_templates.py | head -n 1)
           [ -n "$script" ] || exit 0
-          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
           echo "::add-mask::$auth"
           git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --quiet --no-tags origin "+refs/pull/$PR_NUMBER/merge"
           merge=$(git rev-parse FETCH_HEAD)
@@ -1061,11 +1061,14 @@ jobs:
           # The check runs under env -i in this clone, which has a config of its
           # own: the checkout's hooks-off switches go into it too, and one for
           # each hook the runner's config includes for this folder alone.
-          LC_ALL=C git config --local -z --get-regexp '^(core\.hookspath|core\.fsmonitor|hook\..*\.enabled)$' \
-            > "$tree.switches"
-          while IFS= read -r -d '' entry; do
-            git -C "$tree" config --local "${entry%%$'\n'*}" "${entry#*$'\n'}"
-          done < "$tree.switches"
+          (
+            export LC_ALL=C
+            git config --local -z --get-regexp '^(core\.hookspath|core\.fsmonitor|hook\..*\.enabled)$' \
+              > "$tree.switches"
+            while IFS= read -r -d '' entry; do
+              git -C "$tree" config --local "${entry%%$'\n'*}" "${entry#*$'\n'}"
+            done < "$tree.switches"
+          )
           # The keys of every hook git reads in a folder: under this job's settings, then under
           # none, as the review action's wrappers run git.
           pattern='^hook\..*\.(command|event)$'
@@ -1085,10 +1088,13 @@ jobs:
             if [ ! -e "$system" ] || cat "$system" > /dev/null 2>&1; then return 1; fi
             "${bare[@]}" GIT_CONFIG_NOSYSTEM=1 "${read[@]}" || [ $? -eq 1 ]
           }
-          LC_ALL=C hook_keys "$tree" > "$tree.names"
-          while IFS= read -r -d '' key; do
-            git -C "$tree" config --local "${key%.*}.enabled" false
-          done < "$tree.names"
+          (
+            export LC_ALL=C
+            hook_keys "$tree" > "$tree.names"
+            while IFS= read -r -d '' key; do
+              git -C "$tree" config --local "${key%.*}.enabled" false
+            done < "$tree.names"
+          )
           mkdir -p "$tree/.git/info"
           cp .git/info/attributes "$tree/.git/info/attributes"
           git -C "$tree" checkout --quiet --detach "$merge"
@@ -1485,10 +1491,13 @@ jobs:
             "${bare[@]}" GIT_CONFIG_NOSYSTEM=1 "${read[@]}" || [ $? -eq 1 ]
           }
           names=$(mktemp "$RUNNER_TEMP/hook-names.XXXXXX")
-          LC_ALL=C hook_keys "$wt" > "$names"
-          while IFS= read -r -d '' key; do
-            git config --local "${key%.*}.enabled" false
-          done < "$names"
+          (
+            export LC_ALL=C
+            hook_keys "$wt" > "$names"
+            while IFS= read -r -d '' key; do
+              git config --local "${key%.*}.enabled" false
+            done < "$names"
+          )
           rm -f "$names"
           git -C "$wt" reset --quiet --hard --no-recurse-submodules
           if ! git -C "$wt" rev-parse --verify --quiet "$BASE_SHA^{commit}" >/dev/null; then
