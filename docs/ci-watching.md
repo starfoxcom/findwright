@@ -2,7 +2,7 @@
 
 `.claude/rules/token-efficiency.md` § Watching CI points here when the `ci-watch` mod is not loaded. Use the **Monitor tool** where it exists:
 
-- One monitor per PR, timeout one hour, so a stuck check becomes a loud timeout instead of a silent wait.
+- One monitor per PR, with a timeout of 30 minutes (`timeout_ms: 1800000`), the longest the tool runs one. When it runs out while checks are still pending, start it again. A check still pending an hour after the push is stuck: read its run instead of waiting longer.
 - Inside it, poll `gh pr checks <pr> --json name,bucket` about every 60 seconds. Filter on the `bucket` field with `gh`'s own `--jq` (the standalone `jq` binary is missing on some shells, and an empty result looks exactly like "still running").
 - Print each check as it settles and finish with an explicit "all checks settled" line.
 - On a new push to the same PR, stop the old monitor and start a new one.
