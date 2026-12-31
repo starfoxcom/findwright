@@ -3,6 +3,7 @@ paths:
   - "**/*.{html,htm,css,scss,sass,less,styl,vue,svelte,astro,jsx,tsx,mdx,hbs,ejs,pug,njk,liquid,erb,haml,twig,jinja,j2,cshtml,razor,xaml,axaml,storyboard,xib,swift,kt,dart,qml,tscn,uxml,uss}"
   - "**/*.blade.php"
   - "**/res/layout*/*.xml"
+  - "page/**"
 ---
 
 # Signs of a careless screen
