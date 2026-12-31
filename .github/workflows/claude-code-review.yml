@@ -2047,6 +2047,8 @@ jobs:
               git config --local "${key%.*}.enabled" false
             done < "$names"
           )
+          # Bash 3.2, which macOS ships, goes on after a subshell that failed: stop here instead.
+          [ $? -eq 0 ]
           rm -f "$names"
           git -C "$wt" reset --quiet --hard --no-recurse-submodules
           if ! git -C "$wt" rev-parse --verify --quiet "refs/remotes/origin/$BASE_REF^{commit}" >/dev/null; then
