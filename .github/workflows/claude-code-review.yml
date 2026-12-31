@@ -70,7 +70,8 @@ concurrency:
 # with no name, and one for every hook the runner's config names, into the checkout's own
 # config, which covers Git 2.54 too. The checkout itself runs before that, under this block
 # alone, so keep such keys, and on Git 2.54 any hook, out of a self-hosted runner's config.
-# On Windows a hook whose name is not valid UTF-8 gets no switch of its own, so keep it out too.
+# A GIT_CONFIG variable in the runner's environment stops the checkout, so keep it out too.
+# The jobs are written for Linux runners.
 env:
   GIT_CONFIG_COUNT: "14"
   GIT_CONFIG_KEY_0: core.hooksPath
@@ -1035,8 +1036,7 @@ jobs:
         run: echo "::warning title=Self-hosted review runner::The routine review ran on a self-hosted runner. It holds the review account tokens, so the runner must be a fresh VM or container removed after each job; see runner in .github/review-gate.yml."
 
       # Files of the job's own: npm refuses /dev/null as both its user and
-      # its global config, a path under /dev/null is a real folder path in
-      # Git Bash on Windows, and job-level env cannot name the temp folder.
+      # its global config, and job-level env cannot name the temp folder.
       # The review action installs its packages with Bun, which reads a
       # global .bunfig.toml from XDG_CONFIG_HOME when that is set, reuses
       # a cached package without checking its hash again, and trusts the
@@ -2040,10 +2040,13 @@ jobs:
             "${bare[@]}" GIT_CONFIG_NOSYSTEM=1 "${read[@]}" || [ $? -eq 1 ]
           }
           names=$(mktemp "$RUNNER_TEMP/hook-names.XXXXXX")
-          LC_ALL=C hook_keys "$wt" > "$names"
-          while IFS= read -r -d '' key; do
-            git config --local "${key%.*}.enabled" false
-          done < "$names"
+          (
+            export LC_ALL=C
+            hook_keys "$wt" > "$names"
+            while IFS= read -r -d '' key; do
+              git config --local "${key%.*}.enabled" false
+            done < "$names"
+          )
           rm -f "$names"
           git -C "$wt" reset --quiet --hard --no-recurse-submodules
           if ! git -C "$wt" rev-parse --verify --quiet "refs/remotes/origin/$BASE_REF^{commit}" >/dev/null; then
@@ -2525,8 +2528,8 @@ jobs:
           with open(dest, 'w', encoding='utf-8', newline='') as f:
               f.write(body.replace('\n' + mark, '', 1))
           PYEOF
-          echo "review=$(base64 -w0 "$RUNNER_TEMP/answer-review.md")" >> "$GITHUB_OUTPUT"
-          echo "request=$(base64 -w0 "$RUNNER_TEMP/$STAGE-deep-request.md")" >> "$GITHUB_OUTPUT"
+          echo "review=$(base64 < "$RUNNER_TEMP/answer-review.md" | tr -d '\n')" >> "$GITHUB_OUTPUT"
+          echo "request=$(base64 < "$RUNNER_TEMP/$STAGE-deep-request.md" | tr -d '\n')" >> "$GITHUB_OUTPUT"
 
   post-review:
     name: Post review
