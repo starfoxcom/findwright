@@ -14,7 +14,15 @@ permissions:
 jobs:
   size:
     name: Size check
-    runs-on: ubuntu-latest
+    # REVIEW_GATE_RUNNER, a repository variable, is a JSON list of runner labels,
+    # such as ["self-hosted", "review"], one of them a label no other runner
+    # has, since a job goes to any runner that has them all. Set, it moves this
+    # check, and the AI review jobs where the project has them, to that runner;
+    # unset, they stay where they are. Set it on a private repo only, and give
+    # each job a fresh VM or container, removed after it: this job runs the PR's
+    # own code, and a reused machine keeps what that leaves behind. This job
+    # needs bash, git and python3 with venv there.
+    runs-on: ${{ fromJSON(vars.REVIEW_GATE_RUNNER || '["ubuntu-latest"]') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6 (v6.1.0)
