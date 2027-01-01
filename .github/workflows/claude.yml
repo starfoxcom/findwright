@@ -124,15 +124,45 @@ jobs:
         (github.event.comment.user.login == 'claude[bot]' || contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))) ||
       (github.event_name == 'pull_request_review' && startsWith(github.event.review.body, '@claude review this PR') && !startsWith(github.event.review.body, 'Claude Code is working') &&
         (github.event.review.user.login == 'claude[bot]' || contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association)))
-    runs-on: ubuntu-latest
+    # This job runs before the gate settings are read, so its runner comes from
+    # the repository variable REVIEW_GATE_RUNNER, a JSON list of labels such as
+    # ["self-hosted", "review"], one of them a label no other runner has, since
+    # a job goes to any runner that has them all. Set, it names the runner of
+    # every job here, and no job needs GitHub's machines, which a private repo
+    # with its Actions budget spent is refused. Only for a private repo.
+    runs-on: ${{ fromJSON(vars.REVIEW_GATE_RUNNER || '["ubuntu-latest"]') }}
     permissions:
       contents: read
     outputs:
       allowed: ${{ steps.asker.outputs.allowed }}
       runner_labels: ${{ steps.runner.outputs.labels }}
+    # In a folder of its own: a sparse, partial checkout of the workspace
+    # itself would leave other workflows' later checkouts on a self-hosted
+    # runner sparse (and partial), missing most files.
+    defaults:
+      run:
+        working-directory: .review-gate
     steps:
+      # As in the review job: a self-hosted machine keeps files and processes
+      # between jobs, and this job holds a token, so it is safe only on a fresh
+      # VM or container removed after the job. It runs from the workspace, since
+      # a job's default folder is made by a later step.
+      - name: Warn on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        working-directory: ${{ github.workspace }}
+        shell: bash
+        run: echo "::warning title=Self-hosted review runner::Check who asked for the deep review ran on a self-hosted runner. It holds the run's GitHub token, so the runner must be a fresh VM or container removed after each job; see runner in .github/review-gate.yml."
+
+      # A PR checked out earlier in this workspace can leave `.review-gate`
+      # behind, even as a link to another folder, which the checkout below
+      # would then empty. Removing it takes the link, never its target.
+      - name: Start the gate folder fresh
+        working-directory: ${{ github.workspace }}
+        run: rm -rf .review-gate
+
       # The review job's runner labels (`runner`), from the default branch's
-      # gate settings, the branch this workflow runs from. Bad or missing
+      # gate settings, the branch this workflow runs from; REVIEW_GATE_RUNNER
+      # wins over them when it is set. Bad or missing
       # settings fall back to a hosted runner here; the review job reads the
       # settings again from the PR's base and fails the gate on bad ones.
       # The ref is explicit: on review events the default checkout is the
@@ -140,6 +170,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6 (v6.1.0)
         with:
           ref: ${{ github.event.repository.default_branch }}
+          path: .review-gate
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/
@@ -183,7 +214,7 @@ jobs:
     name: Hold the Review gate for the deep review
     needs: authorize
     if: needs.authorize.outputs.allowed == 'true'
-    runs-on: ${{ fromJSON(needs.authorize.outputs.runner_labels || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.REVIEW_GATE_RUNNER || needs.authorize.outputs.runner_labels || '["ubuntu-latest"]') }}
     permissions:
       contents: read
       pull-requests: read
@@ -374,7 +405,7 @@ jobs:
     concurrency:
       group: claude-on-demand-${{ github.event.issue.number || github.event.pull_request.number || github.run_id }}-${{ needs.hold.outputs.head_sha }}
       cancel-in-progress: true
-    runs-on: ${{ fromJSON(needs.authorize.outputs.runner_labels || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.REVIEW_GATE_RUNNER || needs.authorize.outputs.runner_labels || '["ubuntu-latest"]') }}
     # The review attempts run here, with a job token that can only read and
     # no way to mint the review app's token: the reviewer processes never
     # share a job that can write checks, statuses or comments. The review
@@ -1069,7 +1100,7 @@ jobs:
               git -C "$tree" config --local "${entry%%$'\n'*}" "${entry#*$'\n'}"
             done < "$tree.switches"
           )
-          # Bash 3.2, which macOS ships, goes on after a subshell that failed: stop here instead.
+          # Bash 3.2, which macOS ships, goes on after a subshell that failed: end this step instead.
           [ $? -eq 0 ]
           # The keys of every hook git reads in a folder: under this job's settings, then under
           # none, as the review action's wrappers run git.
@@ -1097,7 +1128,7 @@ jobs:
               git -C "$tree" config --local "${key%.*}.enabled" false
             done < "$tree.names"
           )
-          # Bash 3.2, which macOS ships, goes on after a subshell that failed: stop here instead.
+          # Bash 3.2, which macOS ships, goes on after a subshell that failed: end this step instead.
           [ $? -eq 0 ]
           mkdir -p "$tree/.git/info"
           cp .git/info/attributes "$tree/.git/info/attributes"
@@ -1502,7 +1533,7 @@ jobs:
               git config --local "${key%.*}.enabled" false
             done < "$names"
           )
-          # Bash 3.2, which macOS ships, goes on after a subshell that failed: stop here instead.
+          # Bash 3.2, which macOS ships, goes on after a subshell that failed: end this step instead.
           [ $? -eq 0 ]
           rm -f "$names"
           git -C "$wt" reset --quiet --hard --no-recurse-submodules
@@ -1878,7 +1909,7 @@ jobs:
     name: Post the deep review
     needs: [authorize, hold, claude]
     if: always() && needs.claude.result != 'cancelled' && needs.claude.outputs.handed == 'yes'
-    runs-on: ${{ fromJSON(needs.authorize.outputs.runner_labels || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.REVIEW_GATE_RUNNER || needs.authorize.outputs.runner_labels || '["ubuntu-latest"]') }}
     permissions:
       contents: read
       pull-requests: write
@@ -2034,7 +2065,7 @@ jobs:
     name: Evaluate the deep verdict
     needs: [authorize, hold, claude, post]
     if: always() && needs.hold.outputs.head_sha != '' && needs.claude.result != 'cancelled' && needs.post.result != 'cancelled'
-    runs-on: ${{ fromJSON(needs.authorize.outputs.runner_labels || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.REVIEW_GATE_RUNNER || needs.authorize.outputs.runner_labels || '["ubuntu-latest"]') }}
     permissions:
       contents: read
       issues: read

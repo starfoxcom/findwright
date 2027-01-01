@@ -108,8 +108,14 @@ jobs:
     name: Init review gate
     # Every PR gets the "Review gate" check on its head commit at once, so
     # branch protection has something to wait on, plus the gate settings for
-    # the jobs below.
-    runs-on: ubuntu-latest
+    # the jobs below. It runs before those settings are read, so its runner
+    # comes from the repository variable REVIEW_GATE_RUNNER, a JSON list of
+    # labels such as ["self-hosted", "review"], one of them a label no other
+    # runner has, since a job goes to any runner that has them all. Set, it
+    # names the runner of every job here, and no job needs GitHub's machines,
+    # which a private repo with its Actions budget spent is refused. Only for a
+    # private repo: this job starts for anyone who can open a PR.
+    runs-on: ${{ fromJSON(vars.REVIEW_GATE_RUNNER || '["ubuntu-latest"]') }}
     permissions:
       contents: read
       checks: write
@@ -139,13 +145,33 @@ jobs:
       # or empty. The script admits only Bash(...) without quotes, `$`,
       # backslashes or brackets inside, and Read, Grep, Glob.
       allowed_tools: ${{ steps.settings.outputs.reviewer_allowed_tools != '' && format(',{0}', steps.settings.outputs.reviewer_allowed_tools) || '' }}
+    # In a folder of its own, for the reason Diff triage gives below.
+    defaults:
+      run:
+        working-directory: .review-gate
     steps:
+      # As in the routine review: a self-hosted machine keeps files and
+      # processes between jobs, and this job holds a token, so it is safe
+      # only on a fresh VM or container removed after the job. It runs from
+      # the workspace, since a job's default folder is made by a later step.
+      - name: Warn on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        working-directory: ${{ github.workspace }}
+        shell: bash
+        run: echo "::warning title=Self-hosted review runner::Init review gate ran on a self-hosted runner. It holds the run's GitHub token, which writes the Review gate, so the runner must be a fresh VM or container removed after each job; see runner in .github/review-gate.yml."
+
+      # As in Diff triage: a `.review-gate` a PR left behind goes first.
+      - name: Start the gate folder fresh
+        working-directory: ${{ github.workspace }}
+        run: rm -rf .review-gate
+
       # The gate's script and settings come from the base branch (or the
       # default branch, below): a PR must not be able to change how its own
       # review is judged.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6 (v6.1.0)
         with:
           ref: ${{ github.event.pull_request.base.sha }}
+          path: .review-gate
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/
@@ -167,6 +193,7 @@ jobs:
         if: steps.source.outputs.fallback == 'true'
         with:
           ref: ${{ github.event.repository.default_branch }}
+          path: .review-gate
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/
@@ -176,7 +203,14 @@ jobs:
       - name: Read the gate settings
         id: settings
         run: |
-          echo "gate_sha=$(git rev-parse HEAD)" | tee -a "$GITHUB_OUTPUT"
+          # Only this folder's own clone: git also looks further up, where a
+          # reused runner's workspace can hold a PR's commit. With Git before
+          # 2.28, checkout downloads these files without a clone.
+          if ! gate_sha=$(git --git-dir=.git rev-parse --verify HEAD); then
+            echo "::error::The review gate's files came without their Git clone. The runner needs Git 2.28 or newer."
+            exit 1
+          fi
+          echo "gate_sha=$gate_sha" | tee -a "$GITHUB_OUTPUT"
           if ! out=$(python3 -I .github/scripts/review_gate.py settings); then
             echo "::error::Bad review gate settings: $out"
             exit 1
@@ -227,10 +261,10 @@ jobs:
   triage:
     name: Diff triage
     # The jobs after Init review gate run on the `runner` labels from the gate
-    # settings; Init itself reads them, so it stays on a hosted runner, and
-    # the fallback keeps Evaluate starting when Init failed.
+    # settings, unless REVIEW_GATE_RUNNER names the runner of every job. The
+    # fallback keeps Evaluate starting when Init failed.
     needs: init-gate
-    runs-on: ${{ fromJSON(needs.init-gate.outputs.runner_labels || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.REVIEW_GATE_RUNNER || needs.init-gate.outputs.runner_labels || '["ubuntu-latest"]') }}
     permissions:
       contents: read
       pull-requests: read
@@ -315,7 +349,7 @@ jobs:
     name: Project triggers
     needs: [triage, init-gate]
     if: needs.triage.outputs.run_review == 'true'
-    runs-on: ${{ fromJSON(needs.init-gate.outputs.runner_labels || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.REVIEW_GATE_RUNNER || needs.init-gate.outputs.runner_labels || '["ubuntu-latest"]') }}
     # The project's own deep-review triggers (escalate.* in the gate
     # settings), matched by the gate's own script from Init's commit (the
     # base, or the default branch's tip). This job runs none of
@@ -472,7 +506,7 @@ jobs:
     name: Project pre-screen
     needs: [triage, init-gate]
     if: needs.triage.outputs.run_review == 'true'
-    runs-on: ${{ fromJSON(needs.init-gate.outputs.runner_labels || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.REVIEW_GATE_RUNNER || needs.init-gate.outputs.runner_labels || '["ubuntu-latest"]') }}
     # The project's own pre-screen checks (prescreen.dir in the gate settings).
     # The checks come from Init's commit (the base, or the default branch's tip
     # when the base predates the gate), and they run here, in a job with no
@@ -688,7 +722,7 @@ jobs:
     name: Template check
     needs: [triage, init-gate]
     if: needs.triage.outputs.run_review == 'true'
-    runs-on: ${{ fromJSON(needs.init-gate.outputs.runner_labels || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.REVIEW_GATE_RUNNER || needs.init-gate.outputs.runner_labels || '["ubuntu-latest"]') }}
     # Bindwright's template check (bindwright_templates.py in prescreen.dir)
     # from Init's commit, alone in a job of its own. Project pre-screen runs
     # the project's checks, and one that runs the PR's code can rewrite that
@@ -840,7 +874,7 @@ jobs:
     name: Auto review
     needs: [triage, init-gate, project-triggers, project-checks, template-check]
     if: needs.triage.outputs.run_review == 'true'
-    runs-on: ${{ fromJSON(needs.init-gate.outputs.runner_labels || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.REVIEW_GATE_RUNNER || needs.init-gate.outputs.runner_labels || '["ubuntu-latest"]') }}
     # The review attempts run here, with a job token that can only read: the
     # reviewer processes never share a job whose token can write checks,
     # statuses or comments. They read the PR with that read-only token; the
@@ -922,7 +956,7 @@ jobs:
 
         ## Step 3 — Return the review
 
-        You do not post anything. End the session by returning your answer as structured output: `review` holds the full comment body (at most 60,000 characters), which the workflow posts on the PR as you wrote it (with a hidden line it adds under the first), and `deep_request` holds the Step 4 request, or an empty string when you did not escalate. The workflow posts the review first, then the request, so PR readers see the decision first.
+        You do not post anything. End the session by returning your answer as structured output: `review` holds the full comment body (at most 60,000 characters and at most 98,000 bytes in UTF-8, so a review in a non-Latin script has to stay shorter), which the workflow posts on the PR as you wrote it (with a hidden line it adds under the first), and `deep_request` holds the Step 4 request, or an empty string when you did not escalate. The workflow posts the review first, then the request, so PR readers see the decision first.
 
         **Verdict is BINARY** — only 🔴 (Blocking) or 🟢 (LGTM). No middle ground.
 
@@ -1135,7 +1169,25 @@ jobs:
           printf '%s\n' '* !diff -text !eol !working-tree-encoding !filter !ident' > .git/info/attributes
           git rm -rq --cached --ignore-unmatch . && git reset -q --hard
 
+      # The system's own Python serves when it is 3.11 or newer, since setup-python leaves a copy of
+      # about 300 MB on a self-hosted runner. Only /usr/bin/python3 counts: a version manager's python3
+      # reads files in the current folder, the PR's own here, to pick what it runs. A folder that holds
+      # a link to it goes first on PATH, so each later step runs that one. One that is missing or does
+      # not run counts as none.
+      - name: Look for Python on the runner
+        id: python
+        shell: bash
+        run: |
+          python=/usr/bin/python3
+          if "$python" -I -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+            bin=$(mktemp -d "$RUNNER_TEMP/python-XXXXXXXX")
+            ln -s "$python" "$bin/python3"
+            echo "$bin" >> "$GITHUB_PATH"
+            echo "found=yes" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up Python
+        if: steps.python.outputs.found != 'yes'
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6 (v6.3.0)
         with:
           python-version: "3.11"
@@ -2148,9 +2200,10 @@ jobs:
           answer = data.get('structured_output')
           if not isinstance(answer, dict) or not isinstance(answer.get('review'), str) or not answer['review'].strip():
               sys.exit(1)
-          # GitHub refuses a comment past 65,536 characters; the mark adds a line.
-          if len(answer['review']) > 60000:
-              print('::warning::The review is too long to post (over 60,000 characters)')
+          # GitHub refuses a comment past 65,536 characters; the mark adds a line. The post
+          # job gets the review as base64 in one variable, which Linux caps at 128 KiB.
+          if len(answer['review']) > 60000 or len(answer['review'].encode('utf-8', 'replace')) > 98000:
+              print('::warning::The review is too long to post (over 60,000 characters or 98,000 bytes)')
               sys.exit(1)
           request = answer.get('deep_request')
           request = request.strip() if isinstance(request, str) else ''
@@ -2292,9 +2345,10 @@ jobs:
           answer = data.get('structured_output')
           if not isinstance(answer, dict) or not isinstance(answer.get('review'), str) or not answer['review'].strip():
               sys.exit(1)
-          # GitHub refuses a comment past 65,536 characters; the mark adds a line.
-          if len(answer['review']) > 60000:
-              print('::warning::The review is too long to post (over 60,000 characters)')
+          # GitHub refuses a comment past 65,536 characters; the mark adds a line. The post
+          # job gets the review as base64 in one variable, which Linux caps at 128 KiB.
+          if len(answer['review']) > 60000 or len(answer['review'].encode('utf-8', 'replace')) > 98000:
+              print('::warning::The review is too long to post (over 60,000 characters or 98,000 bytes)')
               sys.exit(1)
           request = answer.get('deep_request')
           request = request.strip() if isinstance(request, str) else ''
@@ -2461,9 +2515,10 @@ jobs:
           answer = data.get('structured_output')
           if not isinstance(answer, dict) or not isinstance(answer.get('review'), str) or not answer['review'].strip():
               sys.exit(1)
-          # GitHub refuses a comment past 65,536 characters; the mark adds a line.
-          if len(answer['review']) > 60000:
-              print('::warning::The review is too long to post (over 60,000 characters)')
+          # GitHub refuses a comment past 65,536 characters; the mark adds a line. The post
+          # job gets the review as base64 in one variable, which Linux caps at 128 KiB.
+          if len(answer['review']) > 60000 or len(answer['review'].encode('utf-8', 'replace')) > 98000:
+              print('::warning::The review is too long to post (over 60,000 characters or 98,000 bytes)')
               sys.exit(1)
           request = answer.get('deep_request')
           request = request.strip() if isinstance(request, str) else ''
@@ -2530,8 +2585,11 @@ jobs:
           with open(dest, 'w', encoding='utf-8', newline='') as f:
               f.write(body.replace('\n' + mark, '', 1))
           PYEOF
-          echo "review=$(base64 < "$RUNNER_TEMP/answer-review.md" | tr -d '\n')" >> "$GITHUB_OUTPUT"
-          echo "request=$(base64 < "$RUNNER_TEMP/$STAGE-deep-request.md" | tr -d '\n')" >> "$GITHUB_OUTPUT"
+          # In variables first: a command that fails inside an echo does not stop the step.
+          review=$(base64 < "$RUNNER_TEMP/answer-review.md" | tr -d '\n')
+          request=$(base64 < "$RUNNER_TEMP/$STAGE-deep-request.md" | tr -d '\n')
+          echo "review=$review" >> "$GITHUB_OUTPUT"
+          echo "request=$request" >> "$GITHUB_OUTPUT"
 
   post-review:
     name: Post review
@@ -2540,7 +2598,7 @@ jobs:
     # repair step still owes the label, the deep-review backstop and Claude
     # On-Demand when no attempt returned a review.
     if: always() && needs.triage.outputs.run_review == 'true' && (needs.claude-review.result == 'success' || needs.claude-review.result == 'failure')
-    runs-on: ${{ fromJSON(needs.init-gate.outputs.runner_labels || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.REVIEW_GATE_RUNNER || needs.init-gate.outputs.runner_labels || '["ubuntu-latest"]') }}
     outputs:
       done: ${{ steps.repair.outputs.done }}
     permissions:
@@ -2564,7 +2622,21 @@ jobs:
         shell: bash
         run: echo "::warning title=Self-hosted review runner::Post review ran on a self-hosted runner. It holds the run's GitHub token and the review app's token, so the runner must be a fresh VM or container removed after each job; see runner in .github/review-gate.yml."
 
+      # As in the routine review: the system's own Python when it is new enough, first on PATH.
+      - name: Look for Python on the runner
+        id: python
+        shell: bash
+        run: |
+          python=/usr/bin/python3
+          if "$python" -I -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+            bin=$(mktemp -d "$RUNNER_TEMP/python-XXXXXXXX")
+            ln -s "$python" "$bin/python3"
+            echo "$bin" >> "$GITHUB_PATH"
+            echo "found=yes" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up Python
+        if: steps.python.outputs.found != 'yes'
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6 (v6.3.0)
         with:
           python-version: "3.11"
@@ -3031,7 +3103,7 @@ jobs:
     #       3. Routine verdict comment missing or 🔴 → fail.
     #       4. Routine 🟢 → pass.
     if: always()
-    runs-on: ${{ fromJSON(needs.init-gate.outputs.runner_labels || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.REVIEW_GATE_RUNNER || needs.init-gate.outputs.runner_labels || '["ubuntu-latest"]') }}
     permissions:
       contents: read
       pull-requests: read
