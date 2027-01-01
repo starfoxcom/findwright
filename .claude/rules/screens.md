@@ -4,6 +4,8 @@ paths:
   - "**/*.blade.php"
   - "**/res/layout*/*.xml"
   - "page/**"
+  - "**/res/drawable*/launch_background.xml"
+  - "**/*.arb"
 ---
 
 # Signs of a careless screen

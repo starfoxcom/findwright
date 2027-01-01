@@ -13,7 +13,10 @@
 checks: one
 
 # The runner label (runs-on) for the review jobs; several labels, comma
-# separated, pick a self-hosted runner ("self-hosted, linux"). Give each
+# separated, pick a self-hosted runner ("self-hosted, review"). GitHub gives
+# a job to any runner that has all its labels, so name one that only the
+# review runner has, added with config.sh --labels review: "self-hosted" and
+# "linux" alone also match a runner kept for other jobs. Give each
 # job on such a runner a fresh VM or container, removed after it
 # (config.sh --ephemeral alone only unregisters the runner after one job),
 # since a reused machine keeps what a review leaves behind, files and
@@ -26,6 +29,19 @@ checks: one
 # npm, each review job downloads the
 # official Node build into its temp folder, checked against a pinned
 # checksum, to install the CLI.
+# The first job of each review workflow runs before this file is read, so it
+# stays on GitHub's machines whatever `runner` says. A private repo whose
+# Actions budget is spent is refused those machines, and its PRs then wait
+# for a gate that never reports. The repository variable REVIEW_GATE_RUNNER
+# moves that job, every other review job and the size check to a runner with
+# the labels it lists, and `runner` is then not used:
+#   gh variable set REVIEW_GATE_RUNNER --body '["self-hosted", "review"]'
+# Its value is a JSON list of labels, the review runner's own among them; with
+# any other text that is not JSON no job starts, so the gate never reports on
+# a new commit. Set it only on a private repo, since the first job and the size
+# check start for anyone who can open a PR. The first job needs Git 2.28 or
+# newer, and the size check python3's venv module. To go back:
+#   gh variable delete REVIEW_GATE_RUNNER
 runner: ubuntu-latest
 
 # The review that runs on every PR with reviewable files. Its backup runs
