@@ -143,6 +143,24 @@ jobs:
       run:
         working-directory: .review-gate
     steps:
+      # A version manager's python3 picks what it runs from files in the current folder, and on a
+      # self-hosted runner that folder can hold a PR's files, even an earlier job's. This
+      # step runs in /, where no PR writes, so python3 names the real program behind it there. A
+      # folder with a script that starts it goes first on PATH, so each later step of the job runs
+      # that one. A link in its place would leave the virtual environment the program may be in.
+      - name: Pin the runner's Python
+        working-directory: /
+        shell: bash
+        run: |
+          if ! python=$(python3 -I -c 'import sys; print(sys.executable)') || [ ! -x "$python" ]; then
+            echo "::error::python3 does not run from / on this runner. Install it, or set your version manager's global version."
+            exit 1
+          fi
+          bin=$(mktemp -d "$RUNNER_TEMP/python-XXXXXXXX")
+          printf '#!%s\nexec %q "$@"\n' "$BASH" "$python" > "$bin/python3"
+          chmod +x "$bin/python3"
+          echo "$bin" >> "$GITHUB_PATH"
+
       # As in the review job: a self-hosted machine keeps files and processes
       # between jobs, and this job holds a token, so it is safe only on a fresh
       # VM or container removed after the job. It runs from the workspace, since
@@ -229,6 +247,20 @@ jobs:
       gate_sha: ${{ steps.gate.outputs.gate_sha }}
       checks: ${{ steps.gate.outputs.checks }}
     steps:
+      # Why: see this step in the `authorize` job.
+      - name: Pin the runner's Python
+        working-directory: /
+        shell: bash
+        run: |
+          if ! python=$(python3 -I -c 'import sys; print(sys.executable)') || [ ! -x "$python" ]; then
+            echo "::error::python3 does not run from / on this runner. Install it, or set your version manager's global version."
+            exit 1
+          fi
+          bin=$(mktemp -d "$RUNNER_TEMP/python-XXXXXXXX")
+          printf '#!%s\nexec %q "$@"\n' "$BASH" "$python" > "$bin/python3"
+          chmod +x "$bin/python3"
+          echo "$bin" >> "$GITHUB_PATH"
+
       # As in the review job: a self-hosted machine keeps files and processes
       # between jobs, and this job holds a token that writes the gate, so it is
       # safe only on a fresh VM or container removed after the job.
@@ -507,6 +539,20 @@ jobs:
 
         You post nothing and change nothing: return the review as structured output, in `review` (at most 60,000 characters), which the workflow posts on the PR as you wrote it. Its first line is exactly `## Deep review`. Its last line is the verdict alone: `🟢 LGTM` only when the review has no finding (no caveats, no nits, no non-blocking findings), otherwise `🔴 Blocking — <one-line reason>`. In a clean review, 🔴 and the word Blocking appear only inside inline backticks on the same line (a line inside a fenced code block counts like any other, and in a table row a pipe inside backticks still ends the cell, so a 🔴 at the start of the cell after it counts: keep 🔴 out of table rows, and a line right after a table, up to the next blank line, is a row of it too), since the gate blocks on lines like `**🔴 …**`, `- 🔴 x`, `### Blocking issues` or `**Verdict:** blocking` wherever they sit, and on any 🔴 on the last line, backticks or not, so a 🟢 verdict line holds no 🔴 at all. If the diff shows a file as binary, Read that file in full in the working folder (for the base-copy paths above, `git show HEAD:<path>` instead), since a NUL byte or the PR's own .gitattributes can make a diff hide a code file that way.
     steps:
+      # Why: see this step in the `authorize` job.
+      - name: Pin the runner's Python
+        working-directory: /
+        shell: bash
+        run: |
+          if ! python=$(python3 -I -c 'import sys; print(sys.executable)') || [ ! -x "$python" ]; then
+            echo "::error::python3 does not run from / on this runner. Install it, or set your version manager's global version."
+            exit 1
+          fi
+          bin=$(mktemp -d "$RUNNER_TEMP/python-XXXXXXXX")
+          printf '#!%s\nexec %q "$@"\n' "$BASH" "$python" > "$bin/python3"
+          chmod +x "$bin/python3"
+          echo "$bin" >> "$GITHUB_PATH"
+
       # GitHub sets runner.environment to self-hosted on any self-hosted
       # runner, whatever its labels. Such a machine keeps files and processes
       # between jobs, and this job holds the account tokens, so it is safe only
@@ -1921,6 +1967,20 @@ jobs:
     outputs:
       posted: ${{ steps.post.outputs.posted }}
     steps:
+      # Why: see this step in the `authorize` job.
+      - name: Pin the runner's Python
+        working-directory: /
+        shell: bash
+        run: |
+          if ! python=$(python3 -I -c 'import sys; print(sys.executable)') || [ ! -x "$python" ]; then
+            echo "::error::python3 does not run from / on this runner. Install it, or set your version manager's global version."
+            exit 1
+          fi
+          bin=$(mktemp -d "$RUNNER_TEMP/python-XXXXXXXX")
+          printf '#!%s\nexec %q "$@"\n' "$BASH" "$python" > "$bin/python3"
+          chmod +x "$bin/python3"
+          echo "$bin" >> "$GITHUB_PATH"
+
       # As in the review job: a self-hosted machine keeps files and processes
       # between jobs, and this job holds the review app's token, so it is
       # safe only on a fresh VM or container removed after the job.
@@ -2073,6 +2133,20 @@ jobs:
       checks: write
       statuses: write
     steps:
+      # Why: see this step in the `authorize` job.
+      - name: Pin the runner's Python
+        working-directory: /
+        shell: bash
+        run: |
+          if ! python=$(python3 -I -c 'import sys; print(sys.executable)') || [ ! -x "$python" ]; then
+            echo "::error::python3 does not run from / on this runner. Install it, or set your version manager's global version."
+            exit 1
+          fi
+          bin=$(mktemp -d "$RUNNER_TEMP/python-XXXXXXXX")
+          printf '#!%s\nexec %q "$@"\n' "$BASH" "$python" > "$bin/python3"
+          chmod +x "$bin/python3"
+          echo "$bin" >> "$GITHUB_PATH"
+
       # As in the review job: a self-hosted machine keeps files and processes
       # between jobs, and this job holds a token that writes the gate, so it is
       # safe only on a fresh VM or container removed after the job.
