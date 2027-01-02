@@ -33,8 +33,10 @@ checks: one
 # stays on GitHub's machines whatever `runner` says. A private repo whose
 # Actions budget is spent is refused those machines, and its PRs then wait
 # for a gate that never reports. The repository variable REVIEW_GATE_RUNNER
-# moves that job, every other review job and the size check to a runner with
-# the labels it lists, and `runner` is then not used:
+# moves that job and every other review job to a runner with the labels it
+# lists, and `runner` is then not used. The size check follows it too where
+# the project has Bindwright's .github/workflows/size-check.yml. No other
+# workflow does, a size check or test run of the project's own included:
 #   gh variable set REVIEW_GATE_RUNNER --body '["self-hosted", "review"]'
 # Its value is a JSON list of labels, the review runner's own among them; with
 # any other text that is not JSON no job starts, so the gate never reports on
@@ -42,6 +44,10 @@ checks: one
 # check start for anyone who can open a PR. The first job needs Git 2.28 or
 # newer, and the size check python3's venv module. To go back:
 #   gh variable delete REVIEW_GATE_RUNNER
+# The first jobs and the size check then run on GitHub's machines again, and
+# the other review jobs on `runner`. When `runner` names a machine that is
+# down, set the variable to '["ubuntu-latest"]' instead: it moves them all to
+# GitHub's machines with no edit to this file.
 runner: ubuntu-latest
 
 # The review that runs on every PR with reviewable files. Its backup runs
