@@ -106,10 +106,11 @@ env:
 jobs:
   init-gate:
     name: Init review gate
-    # Every PR gets the "Review gate" check on its head commit at once, so
-    # branch protection has something to wait on, plus the gate settings for
-    # the jobs below. It runs before those settings are read, so its runner
-    # comes from the repository variable REVIEW_GATE_RUNNER, a JSON list of
+    # Every PR gets the "Review gate" check on its head commit as soon as this
+    # job runs, so branch protection has something to wait on, plus the gate
+    # settings for the jobs below. On a runner of your own, that is once one is
+    # free. The job runs before those settings are read, so its runner comes
+    # from the repository variable REVIEW_GATE_RUNNER, a JSON list of
     # labels such as ["self-hosted", "review"], one of them a label no other
     # runner has, since a job goes to any runner that has them all. Set, it
     # names the runner of every job here, and no job needs GitHub's machines,
@@ -150,6 +151,24 @@ jobs:
       run:
         working-directory: .review-gate
     steps:
+      # A version manager's python3 picks what it runs from files in the current folder, and on a
+      # self-hosted runner that folder can hold a PR's files, even an earlier job's. This
+      # step runs in /, where no PR writes, so python3 names the real program behind it there. A
+      # folder with a script that starts it goes first on PATH, so each later step of the job runs
+      # that one. A link in its place would leave the virtual environment the program may be in.
+      - name: Pin the runner's Python
+        working-directory: /
+        shell: bash
+        run: |
+          if ! python=$(python3 -I -c 'import sys; print(sys.executable)') || [ ! -x "$python" ]; then
+            echo "::error::python3 does not run from / on this runner. Install it, or set your version manager's global version."
+            exit 1
+          fi
+          bin=$(mktemp -d "$RUNNER_TEMP/python-XXXXXXXX")
+          printf '#!%s\nexec %q "$@"\n' "$BASH" "$python" > "$bin/python3"
+          chmod +x "$bin/python3"
+          echo "$bin" >> "$GITHUB_PATH"
+
       # As in the routine review: a self-hosted machine keeps files and
       # processes between jobs, and this job holds a token, so it is safe
       # only on a fresh VM or container removed after the job. It runs from
@@ -278,6 +297,20 @@ jobs:
       run:
         working-directory: .review-gate
     steps:
+      # Why: see this step in the `init-gate` job.
+      - name: Pin the runner's Python
+        working-directory: /
+        shell: bash
+        run: |
+          if ! python=$(python3 -I -c 'import sys; print(sys.executable)') || [ ! -x "$python" ]; then
+            echo "::error::python3 does not run from / on this runner. Install it, or set your version manager's global version."
+            exit 1
+          fi
+          bin=$(mktemp -d "$RUNNER_TEMP/python-XXXXXXXX")
+          printf '#!%s\nexec %q "$@"\n' "$BASH" "$python" > "$bin/python3"
+          chmod +x "$bin/python3"
+          echo "$bin" >> "$GITHUB_PATH"
+
       # As in the routine review: a self-hosted machine keeps files and
       # processes between jobs, and this job holds a token, so it is safe
       # only on a fresh VM or container removed after the job. It runs from
@@ -363,6 +396,20 @@ jobs:
       escalate: ${{ steps.triggers.outputs.escalate }}
       context: ${{ steps.triggers.outputs.context }}
     steps:
+      # Why: see this step in the `init-gate` job.
+      - name: Pin the runner's Python
+        working-directory: /
+        shell: bash
+        run: |
+          if ! python=$(python3 -I -c 'import sys; print(sys.executable)') || [ ! -x "$python" ]; then
+            echo "::error::python3 does not run from / on this runner. Install it, or set your version manager's global version."
+            exit 1
+          fi
+          bin=$(mktemp -d "$RUNNER_TEMP/python-XXXXXXXX")
+          printf '#!%s\nexec %q "$@"\n' "$BASH" "$python" > "$bin/python3"
+          chmod +x "$bin/python3"
+          echo "$bin" >> "$GITHUB_PATH"
+
       # As in the routine review: a self-hosted machine keeps files and
       # processes between jobs, and this job holds a token, so it is safe
       # only on a fresh VM or container removed after the job. It runs from
@@ -528,6 +575,20 @@ jobs:
     outputs:
       context: ${{ steps.checks.outputs.context }}
     steps:
+      # Why: see this step in the `init-gate` job.
+      - name: Pin the runner's Python
+        working-directory: /
+        shell: bash
+        run: |
+          if ! python=$(python3 -I -c 'import sys; print(sys.executable)') || [ ! -x "$python" ]; then
+            echo "::error::python3 does not run from / on this runner. Install it, or set your version manager's global version."
+            exit 1
+          fi
+          bin=$(mktemp -d "$RUNNER_TEMP/python-XXXXXXXX")
+          printf '#!%s\nexec %q "$@"\n' "$BASH" "$python" > "$bin/python3"
+          chmod +x "$bin/python3"
+          echo "$bin" >> "$GITHUB_PATH"
+
       # As in the routine review: a self-hosted machine keeps files and
       # processes between jobs, and this job holds a token, so it is safe
       # only on a fresh VM or container removed after the job. It runs from
@@ -739,6 +800,20 @@ jobs:
     outputs:
       context: ${{ steps.list.outputs.context }}
     steps:
+      # Why: see this step in the `init-gate` job.
+      - name: Pin the runner's Python
+        working-directory: /
+        shell: bash
+        run: |
+          if ! python=$(python3 -I -c 'import sys; print(sys.executable)') || [ ! -x "$python" ]; then
+            echo "::error::python3 does not run from / on this runner. Install it, or set your version manager's global version."
+            exit 1
+          fi
+          bin=$(mktemp -d "$RUNNER_TEMP/python-XXXXXXXX")
+          printf '#!%s\nexec %q "$@"\n' "$BASH" "$python" > "$bin/python3"
+          chmod +x "$bin/python3"
+          echo "$bin" >> "$GITHUB_PATH"
+
       # As in the routine review: a self-hosted machine keeps files and
       # processes between jobs, and this job holds a token, so it is safe
       # only on a fresh VM or container removed after the job. It runs from
@@ -3119,6 +3194,21 @@ jobs:
       run:
         working-directory: .review-gate
     steps:
+      # Why: see this step in the `init-gate` job.
+      - name: Pin the runner's Python
+        id: runner-python
+        working-directory: /
+        shell: bash
+        run: |
+          if ! python=$(python3 -I -c 'import sys; print(sys.executable)') || [ ! -x "$python" ]; then
+            echo "::error::python3 does not run from / on this runner. Install it, or set your version manager's global version."
+            exit 1
+          fi
+          bin=$(mktemp -d "$RUNNER_TEMP/python-XXXXXXXX")
+          printf '#!%s\nexec %q "$@"\n' "$BASH" "$python" > "$bin/python3"
+          chmod +x "$bin/python3"
+          echo "$bin" >> "$GITHUB_PATH"
+
       # As in the routine review: a self-hosted machine keeps files and
       # processes between jobs, and this job holds a token, so it is safe
       # only on a fresh VM or container removed after the job. It runs from
@@ -3145,9 +3235,10 @@ jobs:
 
       # Every later step runs inside `.review-gate` and calls the gate script
       # from it, so without that checkout none of them can read or write the
-      # gate. This one says so plainly instead: it marks the Review gate as
+      # gate, and without a python3 that runs the checkout is never tried. This
+      # one says plainly which it was instead: it marks the Review gate as
       # failed with its own title, from the workspace, and fails the job.
-      - name: Fail the gate when its files are missing
+      - name: Fail the gate when its script cannot run
         # Not on a cancelled run: a newer push cancels this one, and its gate
         # write must not land over the newer run's.
         if: ${{ !cancelled() && steps.gate-files.outcome != 'success' }}
@@ -3157,8 +3248,10 @@ jobs:
           REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           ORDER: ${{ github.run_id }}.${{ github.run_attempt }}.1
+          REASON: ${{ steps.runner-python.outcome == 'failure' && 'python3 does not run on the runner' || 'The review gate''s files could not be checked out' }}
+          REMEDY: ${{ steps.runner-python.outcome == 'failure' && 'Install python3 there, or set your version manager''s global version, then re-run the workflow.' || 'Re-run the workflow.' }}
         run: |
-          echo "::error::The review gate's own files could not be checked out, so the routine verdict cannot be read or written: failing closed. Re-run the workflow."
+          echo "::error::$REASON, so the routine verdict cannot be read or written: failing closed. $REMEDY"
           # A commit status of the gate's name, once the gate script has set one
           # on this commit, still counts beside the failed check, so it fails
           # too. With none found, or no answer from the lookup, the status is
@@ -3180,7 +3273,7 @@ jobs:
           }
           fail_status() {
             gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" -f state=failure \
-              -f context="Review gate" -f "description=The review gate's files could not be checked out" > /dev/null
+              -f context="Review gate" -f "description=$REASON" > /dev/null
           }
           count=0
           if found=$(lookup "repos/$REPO/commits/$HEAD_SHA/statuses?per_page=100" \
@@ -3237,8 +3330,8 @@ jobs:
           fail_check() {
             gh api -X PATCH "repos/$REPO/check-runs/$1" \
               -f status=completed -f conclusion=failure ${2:+-f "external_id=$2"} \
-              -f "output[title]=🔴 The review gate's files could not be checked out" \
-              -f "output[summary]=Evaluate review outcome could not check out the gate script, so it could not read the routine verdict. Re-run the workflow." > /dev/null
+              -f "output[title]=🔴 $REASON" \
+              -f "output[summary]=Evaluate review outcome could not run the gate script, so it could not read the routine verdict. $REMEDY" > /dev/null
           }
           id= state=
           if row=$(newest) && [ -n "$row" ]; then
